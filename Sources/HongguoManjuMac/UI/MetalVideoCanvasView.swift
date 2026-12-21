@@ -1,0 +1,504 @@
+import AppKit
+import Metal
+import MetalKit
+import SwiftUI
+
+/// Direct Apple Silicon Metal (`MTKView`) canvas rendering 100% UNCOMPRESSED `RGBA8888` frames
+/// straight from shared memory (`mmap`) with ZERO H.264 blur, GPU rotation, and smart 16:9 full-screen pillar cropping!
+final class MetalFrameRenderer: NSObject, MTKViewDelegate {
+    private let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let pipelineState: MTLRenderPipelineState
+    private let samplerState: MTLSamplerState
+    private let textureLock = NSLock()
+
+    private var texture: MTLTexture?
+    private var texWidth: Int = 0
+    private var texHeight: Int = 0
+
+    /// Android display rotation reported by SurfaceFlinger (`0`, `1` = 90° CCW, `2` = 180°, `3` = 270° CCW)
+    var androidRotation: Int = 0
+    /// Whether the view is currently in macOS Full Screen with 16:10 full-bleed fill enabled
+    var fillEntireScreen: Bool = false
+    /// When landscape on an 18:9 canvas (2160×1080), crops the empty 120px left/right margins to exact 16:9 (1920×1080)!
+    var autoCropLandscapeTo169: Bool = true
+
+    weak var mtkView: MTKView?
+
+    private struct Uniforms {
+        var scaleX: Float
+        var scaleY: Float
+        var uvMinX: Float
+        var uvMaxX: Float
+        var uvMinY: Float
+        var uvMaxY: Float
+        var rotationMode: Int32 // 0 = 0°, 1 = 90° CW (for Android ROTATION_90), 2 = 180°, 3 = 270° CW
+        var pad: Int32
+    }
+
+    override init() {
+        guard let dev = MTLCreateSystemDefaultDevice(),
+              let queue = dev.makeCommandQueue() else {
+            fatalError("Apple Silicon Metal device unavailable")
+        }
+        self.device = dev
+        self.commandQueue = queue
+
+        let shaderSource = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        struct Uniforms {
+            float scaleX;
+            float scaleY;
+            float uvMinX;
+            float uvMaxX;
+            float uvMinY;
+            float uvMaxY;
+            int rotationMode;
+            int pad;
+        };
+
+        struct VertexOut {
+            float4 position [[position]];
+            float2 uv;
+        };
+
+        vertex VertexOut hg_vertex(uint vid [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
+            const float2 pos[4] = {
+                float2(-1.0, -1.0),
+                float2( 1.0, -1.0),
+                float2(-1.0,  1.0),
+                float2( 1.0,  1.0)
+            };
+            // Logical screen UV (0,0 = top-left, 1,1 = bottom-right)
+            const float2 baseUV[4] = {
+                float2(0.0, 1.0),
+                float2(1.0, 1.0),
+                float2(0.0, 0.0),
+                float2(1.0, 0.0)
+            };
+
+            VertexOut out;
+            out.position = float4(pos[vid].x * u.scaleX, pos[vid].y * u.scaleY, 0.0, 1.0);
+
+            // Apply active logical crop (e.g. 16:9 crop inside 18:9 landscape)
+            float2 logicalUV = float2(
+                mix(u.uvMinX, u.uvMaxX, baseUV[vid].x),
+                mix(u.uvMinY, u.uvMaxY, baseUV[vid].y)
+            );
+
+            // Map logical upright UV back into raw physical panel texture UV
+            float2 texUV = logicalUV;
+            if (u.rotationMode == 1) {
+                // Android ROTATION_90: display is rotated 90° CCW inside portrait panel
+                texUV = float2(logicalUV.y, 1.0 - logicalUV.x);
+            } else if (u.rotationMode == 2) {
+                texUV = float2(1.0 - logicalUV.x, 1.0 - logicalUV.y);
+            } else if (u.rotationMode == 3) {
+                // Android ROTATION_270
+                texUV = float2(1.0 - logicalUV.y, logicalUV.x);
+            }
+            out.uv = texUV;
+            return out;
+        }
+
+        fragment float4 hg_fragment(VertexOut in [[stage_in]],
+                                    texture2d<float> tex [[texture(0)]],
+                                    sampler samp [[sampler(0)]]) {
+            return tex.sample(samp, in.uv);
+        }
+        """
+
+        let library = try! dev.makeLibrary(source: shaderSource, options: nil)
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = library.makeFunction(name: "hg_vertex")
+        desc.fragmentFunction = library.makeFunction(name: "hg_fragment")
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        self.pipelineState = try! dev.makeRenderPipelineState(descriptor: desc)
+
+        let sampDesc = MTLSamplerDescriptor()
+        sampDesc.minFilter = .linear
+        sampDesc.magFilter = .linear
+        sampDesc.sAddressMode = .clampToEdge
+        sampDesc.tAddressMode = .clampToEdge
+        self.samplerState = dev.makeSamplerState(descriptor: sampDesc)!
+
+        super.init()
+    }
+
+    func configure(view: MTKView) {
+        self.mtkView = view
+        view.device = device
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = self
+    }
+
+    /// Called on background gRPC thread whenever a new uncompressed RGBA8888 frame lands in shared `mmap`.
+    func uploadFrame(_ frame: MmapVideoFrame) {
+        textureLock.lock()
+        if texture == nil || texWidth != frame.width || texHeight != frame.height {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: frame.width,
+                height: frame.height,
+                mipmapped: false
+            )
+            desc.usage = [.shaderRead]
+            desc.storageMode = .shared // Unified Apple Silicon RAM — ultra-fast direct upload!
+            texture = device.makeTexture(descriptor: desc)
+            texWidth = frame.width
+            texHeight = frame.height
+        }
+        if let tex = texture {
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, frame.width, frame.height),
+                mipmapLevel: 0,
+                withBytes: frame.bytes,
+                bytesPerRow: frame.width * 4
+            )
+        }
+        textureLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.mtkView?.setNeedsDisplay(self?.mtkView?.bounds ?? .zero)
+        }
+    }
+
+    /// Computes exact logical display dimensions & UV crop window so BOTH rendering and touch mapping stay 100% aligned!
+    func activeDisplayGeometry(viewBounds: CGRect) -> (
+        logicalWidth: Int,
+        logicalHeight: Int,
+        uvMinX: CGFloat,
+        uvMaxX: CGFloat,
+        uvMinY: CGFloat,
+        uvMaxY: CGFloat,
+        drawRect: CGRect,
+        rotationMode: Int32
+    ) {
+        textureLock.lock()
+        let rawW = max(texWidth, 1080)
+        let rawH = max(texHeight, 2160)
+        textureLock.unlock()
+
+        // If raw buffer is already rotated (rawW > rawH), no GPU rotation needed;
+        // if raw buffer is still portrait panel while Android rotated 90/270, GPU rotates it upright!
+        let rotMode: Int32
+        let logicalW: Int
+        let logicalH: Int
+        if rawW < rawH && (androidRotation == 1 || androidRotation == 3) {
+            rotMode = Int32(androidRotation)
+            logicalW = rawH
+            logicalH = rawW
+        } else {
+            rotMode = 0
+            logicalW = rawW
+            logicalH = rawH
+        }
+
+        // Smart 16:9 pillar crop in landscape: on 2160×1080 (18:9), Hongguo plays 16:9 video in center 1920×1080!
+        var uvMinX: CGFloat = 0
+        var uvMaxX: CGFloat = 1
+        let uvMinY: CGFloat = 0
+        let uvMaxY: CGFloat = 1
+
+        let logicalAspect = CGFloat(logicalW) / CGFloat(logicalH)
+        let isLandscape = logicalW > logicalH
+        if isLandscape && autoCropLandscapeTo169 && logicalAspect > 1.82 {
+            let target169Width = CGFloat(logicalH) * (16.0 / 9.0)
+            let visibleFraction = min(1.0, target169Width / CGFloat(logicalW))
+            let margin = (1.0 - visibleFraction) / 2.0
+            uvMinX = margin
+            uvMaxX = 1.0 - margin
+        }
+
+        let croppedAspect = (CGFloat(logicalW) * (uvMaxX - uvMinX)) / (CGFloat(logicalH) * (uvMaxY - uvMinY))
+        let viewW = max(viewBounds.width, 1)
+        let viewH = max(viewBounds.height, 1)
+        let viewAspect = viewW / viewH
+
+        let drawRect: CGRect
+        if fillEntireScreen {
+            if viewAspect > croppedAspect {
+                let w = viewW
+                let h = w / croppedAspect
+                drawRect = CGRect(x: 0, y: (viewH - h) / 2, width: w, height: h)
+            } else {
+                let h = viewH
+                let w = h * croppedAspect
+                drawRect = CGRect(x: (viewW - w) / 2, y: 0, width: w, height: h)
+            }
+        } else {
+            if viewAspect > croppedAspect {
+                let h = viewH
+                let w = h * croppedAspect
+                drawRect = CGRect(x: (viewW - w) / 2, y: 0, width: w, height: h)
+            } else {
+                let w = viewW
+                let h = w / croppedAspect
+                drawRect = CGRect(x: 0, y: (viewH - h) / 2, width: w, height: h)
+            }
+        }
+
+        return (logicalW, logicalH, uvMinX, uvMaxX, uvMinY, uvMaxY, drawRect, rotMode)
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        textureLock.lock()
+        let tex = texture
+        textureLock.unlock()
+
+        guard let tex,
+              let drawable = view.currentDrawable,
+              let passDesc = view.currentRenderPassDescriptor,
+              let cmdBuf = commandQueue.makeCommandBuffer(),
+              let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) else {
+            return
+        }
+
+        let geom = activeDisplayGeometry(viewBounds: view.bounds)
+        let scaleX = Float(geom.drawRect.width / max(view.bounds.width, 1))
+        let scaleY = Float(geom.drawRect.height / max(view.bounds.height, 1))
+
+        var uniforms = Uniforms(
+            scaleX: scaleX,
+            scaleY: scaleY,
+            uvMinX: Float(geom.uvMinX),
+            uvMaxX: Float(geom.uvMaxX),
+            uvMinY: Float(geom.uvMinY),
+            uvMaxY: Float(geom.uvMaxY),
+            rotationMode: geom.rotationMode,
+            pad: 0
+        )
+
+        encoder.setRenderPipelineState(pipelineState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.size, index: 0)
+        encoder.setFragmentTexture(tex, index: 0)
+        encoder.setFragmentSamplerState(samplerState, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+    }
+}
+
+struct MetalVideoCanvasView: NSViewRepresentable {
+    let renderer: MetalFrameRenderer
+    let controlClient: ScrcpyAudioControlClient
+    let androidRotation: Int
+    let fillMode: Bool
+    let autoCropLandscape: Bool
+    let onSmartBack: () -> Void
+    let onToggleFullScreen: () -> Void
+    let onToggleAlwaysOnTop: () -> Void
+    let onToggleFillMode: () -> Void
+    let onPointerActivity: () -> Void
+
+    func makeNSView(context: Context) -> InteractiveMetalView {
+        let view = InteractiveMetalView(frame: .zero, device: nil)
+        renderer.configure(view: view)
+        applyProps(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: InteractiveMetalView, context: Context) {
+        applyProps(to: nsView)
+        nsView.setNeedsDisplay(nsView.bounds)
+    }
+
+    private func applyProps(to view: InteractiveMetalView) {
+        renderer.androidRotation = androidRotation
+        renderer.fillEntireScreen = fillMode
+        renderer.autoCropLandscapeTo169 = autoCropLandscape
+        view.frameRenderer = renderer
+        view.controlClient = controlClient
+        view.onSmartBack = onSmartBack
+        view.onToggleFullScreen = onToggleFullScreen
+        view.onToggleAlwaysOnTop = onToggleAlwaysOnTop
+        view.onToggleFillMode = onToggleFillMode
+        view.onPointerActivity = onPointerActivity
+    }
+}
+
+final class InteractiveMetalView: MTKView {
+    weak var frameRenderer: MetalFrameRenderer?
+    weak var controlClient: ScrcpyAudioControlClient?
+    var onSmartBack: (() -> Void)?
+    var onToggleFullScreen: (() -> Void)?
+    var onToggleAlwaysOnTop: (() -> Void)?
+    var onToggleFillMode: (() -> Void)?
+    var onPointerActivity: (() -> Void)?
+
+    private var isMouseDragging = false
+    private var isTrackpadSwiping = false
+    private var trackpadX: CGFloat = 0
+    private var trackpadY: CGFloat = 0
+    private var lastWheelSwipeTime: TimeInterval = 0
+    private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea { removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onPointerActivity?()
+    }
+
+    /// Maps window coordinates through the EXACT same Metal geometry & UV crop used to draw the frame!
+    private func androidPoint(from windowPoint: NSPoint) -> (x: Int, y: Int)? {
+        guard let renderer = frameRenderer else { return nil }
+        let local = convert(windowPoint, from: nil)
+        let geom = renderer.activeDisplayGeometry(viewBounds: bounds)
+        guard geom.drawRect.width > 1, geom.drawRect.height > 1 else { return nil }
+
+        let normX = (local.x - geom.drawRect.minX) / geom.drawRect.width
+        let normY = 1.0 - ((local.y - geom.drawRect.minY) / geom.drawRect.height)
+        guard normX >= -0.02, normX <= 1.02, normY >= -0.02, normY <= 1.02 else { return nil }
+
+        let u = geom.uvMinX + max(0, min(1, normX)) * (geom.uvMaxX - geom.uvMinX)
+        let v = geom.uvMinY + max(0, min(1, normY)) * (geom.uvMaxY - geom.uvMinY)
+
+        controlClient?.updateLogicalScreenSize(width: geom.logicalWidth, height: geom.logicalHeight)
+        let ax = Int(u * CGFloat(geom.logicalWidth))
+        let ay = Int(v * CGFloat(geom.logicalHeight))
+        return (ax, ay)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        onPointerActivity?()
+        guard let pt = androidPoint(from: event.locationInWindow) else { return }
+        isMouseDragging = true
+        controlClient?.sendTouch(action: 0, x: pt.x, y: pt.y, pointerId: -2)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isMouseDragging, let pt = androidPoint(from: event.locationInWindow) else { return }
+        controlClient?.sendTouch(action: 2, x: pt.x, y: pt.y, pointerId: -2)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isMouseDragging else { return }
+        isMouseDragging = false
+        if let pt = androidPoint(from: event.locationInWindow) {
+            controlClient?.sendTouch(action: 1, x: pt.x, y: pt.y, pointerId: -2)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onSmartBack?()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let controlClient else { return }
+        if !event.momentumPhase.isEmpty { return }
+
+        if event.hasPreciseScrollingDeltas {
+            let screen = controlClient.currentLogicalSize()
+            let scaleY: CGFloat = 3.2
+            let scaleX: CGFloat = 2.6
+
+            switch event.phase {
+            case .began:
+                let startPt = androidPoint(from: event.locationInWindow) ?? (screen.width / 2, screen.height / 2)
+                trackpadX = CGFloat(startPt.x)
+                trackpadY = CGFloat(startPt.y)
+                isTrackpadSwiping = true
+                controlClient.sendTouch(action: 0, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+
+            case .changed:
+                if !isTrackpadSwiping {
+                    let startPt = androidPoint(from: event.locationInWindow) ?? (screen.width / 2, screen.height / 2)
+                    trackpadX = CGFloat(startPt.x)
+                    trackpadY = CGFloat(startPt.y)
+                    isTrackpadSwiping = true
+                    controlClient.sendTouch(action: 0, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                }
+                trackpadX = max(10, min(CGFloat(screen.width - 10), trackpadX + event.scrollingDeltaX * scaleX))
+                trackpadY = max(10, min(CGFloat(screen.height - 10), trackpadY + event.scrollingDeltaY * scaleY))
+                controlClient.sendTouch(action: 2, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+
+            case .ended, .cancelled:
+                if isTrackpadSwiping {
+                    controlClient.sendTouch(action: 1, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                    isTrackpadSwiping = false
+                }
+            default:
+                break
+            }
+        } else {
+            let now = Date().timeIntervalSinceReferenceDate
+            guard now - lastWheelSwipeTime > 0.28, abs(event.scrollingDeltaY) > 0.1 else { return }
+            lastWheelSwipeTime = now
+            if event.scrollingDeltaY < 0 {
+                controlClient.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
+            } else {
+                controlClient.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
+            if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
+                controlClient?.sendPasteClipboard(str)
+            }
+            return
+        }
+        if (mods == [.command, .control] && event.charactersIgnoringModifiers?.lowercased() == "f")
+            || (mods == .command && (event.keyCode == 36 || event.keyCode == 76)) {
+            onToggleFullScreen?()
+            return
+        }
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t" {
+            onToggleAlwaysOnTop?()
+            return
+        }
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "e" {
+            onToggleFillMode?()
+            return
+        }
+        if mods.contains(.command) {
+            super.keyDown(with: event)
+            return
+        }
+
+        switch event.keyCode {
+        case 125: controlClient?.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
+        case 126: controlClient?.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
+        case 49: controlClient?.sendTapCenter()
+        case 53: onSmartBack?()
+        case 51: controlClient?.sendKeycode(67)
+        case 36, 76: controlClient?.sendKeycode(66)
+        default:
+            if let chars = event.characters, !chars.isEmpty,
+               chars.unicodeScalars.allSatisfy({ $0.value >= 32 }) {
+                controlClient?.sendText(chars)
+            }
+        }
+    }
+}

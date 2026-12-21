@@ -1,8 +1,6 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端 v1.1.
-/// Default canvas is exact 9:16 / 16:9 Full HD (1080×1920) with ZERO stream downscaling (24 Mbps)
-/// so horizontal full-screen playback fills MacBook Pro edge-to-edge without double letterboxing!
+/// Centralized configuration for 红果漫剧 macOS 专用客户端 v2.0 (Zero-Copy Direct Metal MMAP Edition).
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -10,50 +8,36 @@ struct RuntimeConfig: Codable, Equatable {
     static let defaultAVDName = "HongguoManju_ARM64"
     static let defaultSystemImage = "system-images;android-34;default;arm64-v8a"
     static let defaultDeviceProfile = "medium_phone"
+    static let grpcPort: UInt16 = 8554
 
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    /// True 9:16 / 16:9 presets — eliminates double letterboxing on MacBook Pro full screen!
+    /// 1080×2160 (18:9 @ 420dpi) guarantees Hongguo ALWAYS shows the native「全屏观看」button below portrait video,
+    /// while our Apple Metal fragment shader crops landscape frames to exact 16:9 (1920×1080) with zero black boxes!
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
-        case fhd169 = "1080x1920"
-        case hd900 = "900x1600"
+        case fhd189 = "1080x2160"
+        case hd189 = "900x1800"
 
         var id: String { rawValue }
-        var width: Int { self == .fhd169 ? 1080 : 900 }
-        var height: Int { self == .fhd169 ? 1920 : 1600 }
-        var density: Int { self == .fhd169 ? 420 : 350 }
+        var width: Int { self == .fhd189 ? 1080 : 900 }
+        var height: Int { self == .fhd189 ? 2160 : 1800 }
+        var density: Int { self == .fhd189 ? 420 : 350 }
         var title: String {
-            self == .fhd169
-                ? "真 1080P 原画（1080×1920 · 16:9 零双黑边推荐）"
-                : "900P 高刷流畅（900×1600 · 16:9）"
+            self == .fhd189
+                ? "无损原画 1080P（1080×2160 · 带全屏观看键推荐）"
+                : "极速高刷 900P（900×1800 · 极致流畅）"
         }
     }
 
-    enum StreamQuality: Int, Codable, CaseIterable, Identifiable {
-        case nativeOriginal = 0   // Zero downscaling: 1:1 native 1920x1080 Full HD!
-        case high1600 = 1600
-
-        var id: Int { rawValue }
-        var title: String {
-            switch self {
-            case .nativeOriginal: return "1:1 原画零压缩（最清晰推荐）"
-            case .high1600: return "1600p 轻量高清"
-            }
-        }
-    }
-
-    var resolution: ResolutionPreset = .fhd169
-    var streamQuality: StreamQuality = .nativeOriginal
-    var maxFPS: Int = 60
-    var videoBitrateMbps: Int = 24
+    var resolution: ResolutionPreset = .fhd189
     var enableAudio: Bool = true
     var cpuCores: Int = 6
     var ramMB: Int = 6144
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
-    /// When true in Full Screen, uses `.resizeAspectFill` to cover even the tiny 16:10 vs 16:9 strip.
+    var autoCropLandscapeTo169: Bool = true
     var fillEntireScreenInFullScreen: Bool = false
 
     static var appSupportDirectory: URL {
@@ -78,7 +62,7 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     static var configFileURL: URL {
-        appSupportDirectory.appendingPathComponent("config_v11.json")
+        appSupportDirectory.appendingPathComponent("config_v20.json")
     }
 
     static var defaultSDKRoot: URL {

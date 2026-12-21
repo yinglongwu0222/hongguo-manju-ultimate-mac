@@ -22,8 +22,8 @@ struct SettingsSheet: View {
             .padding(.vertical, 14)
 
             Picker("", selection: $selectedTab) {
-                Text("画质与体验").tag(0)
-                Text("红果更新与环境").tag(1)
+                Text("无损画质与全屏").tag(0)
+                Text("账户与更新").tag(1)
                 Text("运行日志").tag(2)
             }
             .pickerStyle(.segmented)
@@ -40,46 +40,40 @@ struct SettingsSheet: View {
                 logsTab
             }
         }
-        .frame(width: 480, height: 480)
+        .frame(width: 490, height: 480)
     }
 
     private var playbackTab: some View {
         Form {
-            Section("macOS 全屏与窗口") {
-                Toggle("点击「全屏观看」自动进入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
-                Toggle("全屏时无黑边铺满整块屏幕（裁切适配 16:10）", isOn: $controller.config.fillEntireScreenInFullScreen)
+            Section("macOS 原生全屏（零四面黑框）") {
+                Toggle("点击剧内「全屏观看」自动切入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
+                Toggle("横屏全屏自动裁切左右留白至真 16:9 满宽（推荐）", isOn: $controller.config.autoCropLandscapeTo169)
+                Toggle("全屏时彻底无黑边铺满 16:10 屏幕（快捷键 ⌘E）", isOn: $controller.config.fillEntireScreenInFullScreen)
                 Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
-                Toggle("开启音频输出", isOn: $controller.config.enableAudio)
+                Toggle("开启立体声音频", isOn: $controller.config.enableAudio)
             }
 
-            Section("画面清晰度（1080P 原画零缩水）") {
-                Picker("虚拟画布比例", selection: $controller.config.resolution) {
+            Section("Direct Metal 零压缩显存画质（无 H.264 模糊）") {
+                Picker("无损渲染分辨率", selection: $controller.config.resolution) {
                     ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
                         Text(r.title).tag(r)
                     }
                 }
-                Picker("视频流输出", selection: $controller.config.streamQuality) {
-                    ForEach(RuntimeConfig.StreamQuality.allCases) { q in
-                        Text(q.title).tag(q)
-                    }
-                }
-                Picker("码率", selection: $controller.config.videoBitrateMbps) {
-                    Text("16 Mbps（高清）").tag(16)
-                    Text("24 Mbps（极清原画推荐）").tag(24)
-                    Text("32 Mbps（无损感）").tag(32)
-                }
-                Button("应用画质并刷新画面") {
+                Text("画面通过 M 芯片共享显存（MMAP RGBA8888）零压缩直出至 Apple Metal，彻底无视频压缩模糊。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("应用分辨率并重启内核（保留登录态）") {
                     controller.saveConfig()
                     dismiss()
-                    Task { await controller.reconnectStream() }
+                    Task { await controller.restartKernelAndStream() }
                 }
             }
 
             Section("快捷键速查") {
-                LabeledContent("触控板双指上下滑") { Text("跟手切集 / 滚动").foregroundStyle(.secondary) }
-                LabeledContent("↑ / ↓ 方向键") { Text("上一集 / 下一集").foregroundStyle(.secondary) }
-                LabeledContent("空格 / Esc / 右键") { Text("暂停播放 / 返回").foregroundStyle(.secondary) }
-                LabeledContent("⌃⌘F / ⌘E") { Text("原生全屏 / 无黑边铺满").foregroundStyle(.secondary) }
+                LabeledContent("触控板双指上下滑") { Text("1:1 跟手切集 / 滚动").foregroundStyle(.secondary) }
+                LabeledContent("↑ / ↓ / 空格") { Text("上一集 / 下一集 / 暂停").foregroundStyle(.secondary) }
+                LabeledContent("Esc / 右键") { Text("智能返回（永不退回安卓桌面）").foregroundStyle(.secondary) }
+                LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏 / 零黑边铺满").foregroundStyle(.secondary) }
                 LabeledContent("⌘T / ⌘V") { Text("置顶小窗 / 粘贴验证码").foregroundStyle(.secondary) }
             }
         }
@@ -88,7 +82,16 @@ struct SettingsSheet: View {
 
     private var updateAndEnvTab: some View {
         Form {
-            Section("红果漫剧官方 APK 更新（保留登录与追剧数据）") {
+            Section("账户登录持久化（退出软件绝不掉登录）") {
+                Text("退出软件时自动同步落盘 /data 持久化镜像，账号登录态、收藏与观看进度永久保留。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("立即备份当前登录态与追剧数据") {
+                    Task { await controller.backupUserAccountData() }
+                }
+            }
+
+            Section("红果漫剧官方 APK 更新") {
                 LabeledContent("当前版本") {
                     Text(controller.installedVersion.map { "v\($0)" } ?? "读取中...")
                 }
@@ -98,35 +101,21 @@ struct SettingsSheet: View {
                         Task { await controller.checkAndUpdateFromOfficialSite() }
                     }
                     .disabled(controller.isCheckingUpdate)
-
-                    Button("导入本地 APK...") {
-                        chooseLocalAPK()
-                    }
-                }
-                Text("提示：也可直接把新的官方 .apk 文件拖进观剧窗口，自动覆盖升级。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("登录态持久化与数据安全") {
-                Text("退出软件会自动同步磁盘并保存快照，登录状态、追剧记录与收藏永久保留。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("立即备份当前登录态与追剧数据") {
-                    Task { await controller.backupUserAccountData() }
+                    Button("导入本地 APK...") { chooseLocalAPK() }
                 }
             }
 
-            Section("底层内核（纯净 AOSP 14 · 零弹窗）") {
-                Picker("CPU 核数", selection: $controller.config.cpuCores) {
-                    Text("6 核（流畅推流推荐）").tag(6)
+            Section("M 芯片算力配额") {
+                Picker("CPU 性能核数", selection: $controller.config.cpuCores) {
+                    Text("6 核（推荐）").tag(6)
+                    Text("8 核（满血性能）").tag(8)
                     Text("4 核（省电）").tag(4)
                 }
                 Picker("内存配额", selection: $controller.config.ramMB) {
-                    Text("6 GB（零 Swap 推荐）").tag(6144)
-                    Text("4 GB").tag(4096)
+                    Text("6 GB（推荐）").tag(6144)
+                    Text("8 GB（大内存满血）").tag(8192)
                 }
-                Button("冷重启内核使核数/内存生效") {
+                Button("重启内核使算力配额生效") {
                     controller.saveConfig()
                     dismiss()
                     Task { await controller.restartKernelAndStream() }

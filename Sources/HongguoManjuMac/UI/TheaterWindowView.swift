@@ -2,10 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// THE single native macOS window for 红果漫剧.
-/// - Opens straight into Hongguo Manju (zero launcher clicks, zero second window!)
-/// - True native macOS Full Screen (green button / ⌃⌘F / auto-triggered when tapping「全屏观看」inside Hongguo!)
-/// - Whisper-thin Apple TV style hover controls that vanish completely while watching
+/// Single native macOS theater window backed by Zero-Copy Apple Metal (`MTKView`).
 struct TheaterWindowView: View {
     @ObservedObject var controller: HongguoController
     @State private var showSettings = false
@@ -13,18 +10,19 @@ struct TheaterWindowView: View {
     @State private var isDropTargeted = false
     @State private var hideBarTask: Task<Void, Never>?
 
-    private let brandRed = Color(red: 0.97, green: 0.25, blue: 0.27)
-    private let brandOrange = Color(red: 1.0, green: 0.44, blue: 0.25)
+    private let brandMint = Color(red: 0.05, green: 0.92, blue: 0.75)
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Always mounted so AVSampleBufferDisplayLayer receives frames immediately
-            VideoCanvasView(
-                session: controller.streamSession,
-                videoSize: controller.videoSize,
+            MetalVideoCanvasView(
+                renderer: controller.metalRenderer,
+                controlClient: controller.controlClient,
+                androidRotation: controller.androidRotation,
                 fillMode: controller.isWindowFullScreen && controller.config.fillEntireScreenInFullScreen,
+                autoCropLandscape: controller.config.autoCropLandscapeTo169,
+                onSmartBack: { controller.handleSmartBack() },
                 onToggleFullScreen: { controller.toggleNativeFullScreen() },
                 onToggleAlwaysOnTop: { controller.toggleAlwaysOnTop() },
                 onToggleFillMode: { controller.toggleVideoFillMode() },
@@ -32,25 +30,22 @@ struct TheaterWindowView: View {
             )
             .ignoresSafeArea()
             .opacity(controller.state.isStreaming ? 1 : 0)
-            .animation(.easeOut(duration: 0.25), value: controller.state.isStreaming)
+            .animation(.easeOut(duration: 0.22), value: controller.state.isStreaming)
 
-            // Cinema splash shown ONLY for the few seconds during initial cold/warm wake
             if !controller.state.isStreaming {
                 cinemaSplashOverlay
                     .transition(.opacity)
             }
 
-            // Whisper-thin native Apple TV style hover top controls (auto-hides while watching)
             if controller.state.isStreaming {
                 VStack {
                     hoverControlBar
                         .opacity(showHoverBar ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.2), value: showHoverBar)
+                        .animation(.easeInOut(duration: 0.18), value: showHoverBar)
                     Spacer()
                 }
             }
 
-            // Subtle translucent toast notification
             if let toast = controller.toastMessage {
                 VStack {
                     Spacer()
@@ -66,17 +61,16 @@ struct TheaterWindowView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Drag-and-drop APK overlay
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 14)
-                    .stroke(brandRed, style: StrokeStyle(lineWidth: 3, dash: [8]))
+                    .stroke(brandMint, style: StrokeStyle(lineWidth: 3, dash: [8]))
                     .background(.black.opacity(0.65))
                     .overlay {
                         VStack(spacing: 10) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 44))
-                                .foregroundStyle(brandRed)
-                            Text("松开鼠标，立即无损升级红果漫剧 APK")
+                                .foregroundStyle(brandMint)
+                            Text("松开鼠标，无损升级红果漫剧 APK（保留登录态）")
                                 .font(.headline)
                                 .foregroundStyle(.white)
                         }
@@ -84,7 +78,7 @@ struct TheaterWindowView: View {
                     .padding(12)
             }
         }
-        .frame(minWidth: 360, idealWidth: 450, minHeight: 540, idealHeight: 800)
+        .frame(minWidth: 360, idealWidth: 430, minHeight: 540, idealHeight: 860)
         .background(WindowAccessor { win in
             controller.attachMainWindow(win)
         })
@@ -100,20 +94,18 @@ struct TheaterWindowView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Minimal Apple-Style Launch Splash
-
     private var cinemaSplashOverlay: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.06, green: 0.06, blue: 0.08), Color(red: 0.11, green: 0.07, blue: 0.09)],
+                colors: [Color(red: 0.05, green: 0.07, blue: 0.08), Color(red: 0.06, green: 0.11, blue: 0.11)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
 
             Circle()
-                .fill(brandRed.opacity(0.22))
-                .frame(width: 260, height: 260)
+                .fill(brandMint.opacity(0.18))
+                .frame(width: 280, height: 280)
                 .blur(radius: 90)
 
             VStack(spacing: 20) {
@@ -121,20 +113,9 @@ struct TheaterWindowView: View {
                     Image(nsImage: iconImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 86, height: 86)
+                        .frame(width: 88, height: 88)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .shadow(color: Color(red: 0.05, green: 0.92, blue: 0.75).opacity(0.38), radius: 22, y: 10)
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(LinearGradient(colors: [brandRed, brandOrange], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 82, height: 82)
-                            .shadow(color: brandRed.opacity(0.45), radius: 24, y: 10)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(.white)
-                            .offset(x: 3)
-                    }
+                        .shadow(color: brandMint.opacity(0.35), radius: 24, y: 10)
                 }
 
                 Text("红果漫剧")
@@ -146,21 +127,21 @@ struct TheaterWindowView: View {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(brandRed)
+                            .tint(brandMint)
                         Text(text)
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.68))
+                            .foregroundStyle(.white.opacity(0.72))
                             .multilineTextAlignment(.center)
                     }
 
                 case .downloadingAPK(let progress, let text):
                     VStack(spacing: 10) {
                         ProgressView(value: progress)
-                            .tint(brandRed)
+                            .tint(brandMint)
                             .frame(width: 220)
                         Text(text)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.white.opacity(0.72))
                     }
 
                 case .error(let msg):
@@ -171,16 +152,11 @@ struct TheaterWindowView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
                         HStack(spacing: 10) {
-                            Button("重试进入") {
-                                Task { await controller.launchTheater() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(brandRed)
-
-                            Button("检查设置") {
-                                showSettings = true
-                            }
-                            .buttonStyle(.bordered)
+                            Button("重试进入") { Task { await controller.launchTheater() } }
+                                .buttonStyle(.borderedProminent)
+                                .tint(brandMint)
+                            Button("检查设置") { showSettings = true }
+                                .buttonStyle(.bordered)
                         }
                     }
 
@@ -192,14 +168,12 @@ struct TheaterWindowView: View {
         }
     }
 
-    // MARK: - Auto-Hiding Hover Top Bar (Zero Clutter!)
-
     private var hoverControlBar: some View {
         HStack(spacing: 6) {
             Spacer()
 
-            barIconButton(icon: "arrow.uturn.backward", help: "返回 (Esc / 右键)") {
-                controller.goBack()
+            barIconButton(icon: "arrow.uturn.backward", help: "智能返回 (Esc / 右键)") {
+                controller.handleSmartBack()
             }
             barIconButton(icon: "chevron.up", help: "上一集 (↑)") {
                 controller.previousEpisode()
@@ -218,7 +192,7 @@ struct TheaterWindowView: View {
                 barIconButton(
                     icon: controller.config.fillEntireScreenInFullScreen ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
                     active: controller.config.fillEntireScreenInFullScreen,
-                    help: "切换铺满全屏 / 16:9 原比例 (⌘E)"
+                    help: "铺满整屏 / 16:9 原比例 (⌘E)"
                 ) {
                     controller.toggleVideoFillMode()
                 }
@@ -229,7 +203,7 @@ struct TheaterWindowView: View {
             ) {
                 controller.toggleNativeFullScreen()
             }
-            barIconButton(icon: "slider.horizontal.3", help: "画质、更新与设置 (⌘,)") {
+            barIconButton(icon: "slider.horizontal.3", help: "画质、更新与账户备份") {
                 showSettings = true
             }
         }
@@ -237,11 +211,7 @@ struct TheaterWindowView: View {
         .padding(.top, controller.isWindowFullScreen ? 14 : 8)
         .padding(.bottom, 10)
         .background(
-            LinearGradient(
-                colors: [.black.opacity(0.62), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
         )
     }
 
@@ -249,7 +219,7 @@ struct TheaterWindowView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? brandRed : .white.opacity(0.9))
+                .foregroundStyle(active ? brandMint : .white.opacity(0.9))
                 .frame(width: 28, height: 28)
                 .background(.ultraThinMaterial, in: Circle())
         }
@@ -258,15 +228,11 @@ struct TheaterWindowView: View {
     }
 
     private func revealHoverBarTemporarily() {
-        if !showHoverBar {
-            showHoverBar = true
-        }
+        if !showHoverBar { showHoverBar = true }
         hideBarTask?.cancel()
         hideBarTask = Task {
             try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if !Task.isCancelled {
-                showHoverBar = false
-            }
+            if !Task.isCancelled { showHoverBar = false }
         }
     }
 
@@ -285,7 +251,6 @@ struct TheaterWindowView: View {
     }
 }
 
-/// Captures the hosting AppKit `NSWindow` cleanly for native macOS Full Screen and floating window support.
 private struct WindowAccessor: NSViewRepresentable {
     let onWindow: (NSWindow) -> Void
 

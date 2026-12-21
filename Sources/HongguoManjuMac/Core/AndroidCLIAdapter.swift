@@ -442,7 +442,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: emulator)
-        var args = [
+        let args = [
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-window",
             "-no-boot-anim",
@@ -450,6 +450,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-gpu", config.gpuMode,
             "-cores", "\(config.cpuCores)",
             "-memory", "\(config.ramMB)",
+            "-grpc", "\(RuntimeConfig.grpcPort)",
             "-netdelay", "none",
             "-netspeed", "full"
         ]
@@ -499,8 +500,40 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         settings put global transition_animation_scale 0.5
         settings put global animator_duration_scale 0.75
         cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
+        pm disable-user --user 0 com.android.quicksearchbox >/dev/null 2>&1 || true
         """
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
+    }
+
+    /// Queries top focused activity and current display rotation in one fast ADB roundtrip (~15ms).
+    /// Powers BOTH our Kiosk Guard (never drops to Android Google desktop!) AND automatic macOS Full Screen!
+    func queryDisplayAndFocusState(serial: String) async -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
+        guard let adb = findADB() else { return nil }
+        let cmd = "dumpsys window displays | grep -m1 'mCurrentRotation='; dumpsys window | grep -m1 'mCurrentFocus='"
+        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 4),
+              res.isSuccess else { return nil }
+
+        var rot = 0
+        var isHongguo = true
+        var isRootHome = false
+        for line in res.stdout.components(separatedBy: .newlines) {
+            if line.contains("mCurrentRotation=") {
+                if line.contains("ROTATION_90") { rot = 1 }
+                else if line.contains("ROTATION_180") { rot = 2 }
+                else if line.contains("ROTATION_270") { rot = 3 }
+                else { rot = 0 }
+            }
+            if line.contains("mCurrentFocus=") {
+                if line.contains("com.kylin.read") {
+                    isHongguo = true
+                    isRootHome = line.contains("MainFragmentActivity")
+                } else if line.contains("Launcher") || line.contains("FallbackHome") || line.contains("com.android.launcher") {
+                    isHongguo = false
+                    isRootHome = false
+                }
+            }
+        }
+        return (isHongguo, isRootHome, rot)
     }
 
     func installedHongguoVersion(serial: String) async -> String? {

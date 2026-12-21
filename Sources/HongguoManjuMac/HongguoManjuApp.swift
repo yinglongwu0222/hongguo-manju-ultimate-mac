@@ -26,13 +26,13 @@ struct HongguoManjuApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 450, height: 800)
+        .defaultSize(width: 430, height: 860)
         .commands {
             CommandMenu("观剧控制") {
                 Button("下一集") { controller.nextEpisode() }
                 Button("上一集") { controller.previousEpisode() }
                 Button("暂停 / 播放") { controller.togglePlayPause() }
-                Button("返回") { controller.goBack() }
+                Button("返回") { controller.handleSmartBack() }
                 Divider()
                 Button("macOS 原生全屏") { controller.toggleNativeFullScreen() }
                     .keyboardShortcut("f", modifiers: [.command, .control])

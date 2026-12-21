@@ -27,8 +27,8 @@ struct MenuBarView: View {
             Button("从官网检查红果新版") {
                 Task { await controller.checkAndUpdateFromOfficialSite() }
             }
-            Button("重新连接画面") {
-                Task { await controller.reconnectStream() }
+            Button("重新连接显存画面") {
+                Task { await controller.reconnectMedia() }
             }
             Divider()
             Button("退出红果漫剧") {
