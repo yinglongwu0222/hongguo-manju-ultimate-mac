@@ -4,12 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="红果漫剧"
 BIN_NAME="HongguoManjuMac"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-1.1.0}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+OFFICIAL_ICON_CACHE="$HOME/Library/Application Support/HongguoManjuMac/official_icon.png"
 
 echo "==> [1/4] Building arm64 release binary..."
 cd "$ROOT_DIR"
@@ -24,7 +25,11 @@ fi
 echo "==> [2/4] Generating macOS AppIcon.icns..."
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 mkdir -p "$DIST_DIR"
-swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR"
+if [[ -f "$OFFICIAL_ICON_CACHE" ]]; then
+  swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR" "$OFFICIAL_ICON_CACHE"
+else
+  swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR"
+fi
 iconutil -c icns "$ICONSET_DIR" -o "$DIST_DIR/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 

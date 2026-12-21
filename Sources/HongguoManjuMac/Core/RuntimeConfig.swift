@@ -1,6 +1,8 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端 v1.0 (Single-Window Native Mac Edition).
+/// Centralized configuration for 红果漫剧 macOS 专用客户端 v1.1.
+/// Default canvas is exact 9:16 / 16:9 Full HD (1080×1920) with ZERO stream downscaling (24 Mbps)
+/// so horizontal full-screen playback fills MacBook Pro edge-to-edge without double letterboxing!
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -12,55 +14,47 @@ struct RuntimeConfig: Codable, Equatable {
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    enum OrientationMode: String, Codable, CaseIterable, Identifiable {
-        case portrait = "portrait"
-        case landscape = "landscape"
-        case auto = "auto"
+    /// True 9:16 / 16:9 presets — eliminates double letterboxing on MacBook Pro full screen!
+    enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
+        case fhd169 = "1080x1920"
+        case hd900 = "900x1600"
 
         var id: String { rawValue }
+        var width: Int { self == .fhd169 ? 1080 : 900 }
+        var height: Int { self == .fhd169 ? 1920 : 1600 }
+        var density: Int { self == .fhd169 ? 420 : 350 }
         var title: String {
-            switch self {
-            case .portrait: return "竖屏"
-            case .landscape: return "横屏"
-            case .auto: return "自动"
-            }
+            self == .fhd169
+                ? "真 1080P 原画（1080×1920 · 16:9 零双黑边推荐）"
+                : "900P 高刷流畅（900×1600 · 16:9）"
         }
     }
 
-    enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
-        case hd = "720x1600"
-        case fhd = "1080x2400"
-
-        var id: String { rawValue }
-        var width: Int { self == .fhd ? 1080 : 720 }
-        var height: Int { self == .fhd ? 2400 : 1600 }
-        var density: Int { self == .fhd ? 420 : 320 }
-        var title: String { self == .hd ? "720×1600（极速丝滑推荐）" : "1080×2400（超高像素）" }
-    }
-
     enum StreamQuality: Int, Codable, CaseIterable, Identifiable {
-        case balanced = 1280
-        case crisp = 1600
+        case nativeOriginal = 0   // Zero downscaling: 1:1 native 1920x1080 Full HD!
+        case high1600 = 1600
 
         var id: Int { rawValue }
         var title: String {
             switch self {
-            case .balanced: return "高清丝滑（1280 长边，推荐）"
-            case .crisp: return "原生锐利（1600 长边）"
+            case .nativeOriginal: return "1:1 原画零压缩（最清晰推荐）"
+            case .high1600: return "1600p 轻量高清"
             }
         }
     }
 
-    var resolution: ResolutionPreset = .hd
-    var streamQuality: StreamQuality = .balanced
+    var resolution: ResolutionPreset = .fhd169
+    var streamQuality: StreamQuality = .nativeOriginal
     var maxFPS: Int = 60
-    var videoBitrateMbps: Int = 10
+    var videoBitrateMbps: Int = 24
     var enableAudio: Bool = true
     var cpuCores: Int = 6
     var ramMB: Int = 6144
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
+    /// When true in Full Screen, uses `.resizeAspectFill` to cover even the tiny 16:10 vs 16:9 strip.
+    var fillEntireScreenInFullScreen: Bool = false
 
     static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -71,12 +65,20 @@ struct RuntimeConfig: Codable, Equatable {
         appSupportDirectory.appendingPathComponent("apks", isDirectory: true)
     }
 
+    static var backupDirectory: URL {
+        appSupportDirectory.appendingPathComponent("backups", isDirectory: true)
+    }
+
     static var latestAPKFile: URL {
         apkCacheDirectory.appendingPathComponent("kylin_read_latest.apk")
     }
 
+    static var officialIconFile: URL {
+        appSupportDirectory.appendingPathComponent("official_icon.png")
+    }
+
     static var configFileURL: URL {
-        appSupportDirectory.appendingPathComponent("config_v1.json")
+        appSupportDirectory.appendingPathComponent("config_v11.json")
     }
 
     static var defaultSDKRoot: URL {

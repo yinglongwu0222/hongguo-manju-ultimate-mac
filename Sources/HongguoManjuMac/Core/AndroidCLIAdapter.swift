@@ -546,46 +546,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         )
     }
 
-    func setOrientation(serial: String, mode: RuntimeConfig.OrientationMode) async {
-        guard let adb = findADB() else { return }
-        switch mode {
-        case .portrait:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 0; settings put system user_rotation 0"], timeoutSeconds: 5)
-        case .landscape:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 0; settings put system user_rotation 1"], timeoutSeconds: 5)
-        case .auto:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 1"], timeoutSeconds: 5)
-        }
-    }
-
-    func swipeNextEpisode(serial: String, resolution: RuntimeConfig.ResolutionPreset) async {
-        guard let adb = findADB() else { return }
-        let x = resolution.width / 2
-        let yStart = Int(Double(resolution.height) * 0.78)
-        let yEnd = Int(Double(resolution.height) * 0.22)
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "130"], timeoutSeconds: 5)
-    }
-
-    func swipePreviousEpisode(serial: String, resolution: RuntimeConfig.ResolutionPreset) async {
-        guard let adb = findADB() else { return }
-        let x = resolution.width / 2
-        let yStart = Int(Double(resolution.height) * 0.24)
-        let yEnd = Int(Double(resolution.height) * 0.78)
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "130"], timeoutSeconds: 5)
-    }
-
-    func tapPlayPause(serial: String, resolution: RuntimeConfig.ResolutionPreset) async {
-        guard let adb = findADB() else { return }
-        let x = resolution.width / 2
-        let y = resolution.height / 2
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "tap", "\(x)", "\(y)"], timeoutSeconds: 5)
-    }
-
-    func sendBackKey(serial: String) async {
-        guard let adb = findADB() else { return }
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "keyevent", "4"], timeoutSeconds: 5)
-    }
-
     func gracefulStopEmulator(serial: String) async {
         guard let adb = findADB() else { return }
         _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "kill"], timeoutSeconds: 15)

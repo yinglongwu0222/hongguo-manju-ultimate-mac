@@ -29,8 +29,8 @@ final class ScrcpyNativeSession: @unchecked Sendable {
     private var queuedAudioBuffers: Int = 0
     private let audioQueueLock = NSLock()
 
-    private var currentVideoWidth: Int = 576
-    private var currentVideoHeight: Int = 1280
+    private var currentVideoWidth: Int = 1080
+    private var currentVideoHeight: Int = 1920
 
     var onVideoSizeChanged: ((CGSize) -> Void)?
     var onFirstFrameRendered: (() -> Void)?
@@ -90,7 +90,7 @@ final class ScrcpyNativeSession: @unchecked Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: adb)
         let bitRateBps = bitrateMbps * 1_000_000
-        let serverCmd = [
+        var serverArgs = [
             "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
             "app_process", "/", "com.genymobile.scrcpy.Server",
             serverVersion,
@@ -99,7 +99,6 @@ final class ScrcpyNativeSession: @unchecked Sendable {
             "send_dummy_byte=true",
             "video=true",
             "video_codec=h264",
-            "max_size=\(maxSize)",
             "max_fps=\(maxFPS)",
             "video_bit_rate=\(bitRateBps)",
             "video_codec_options=i-frame-interval=1",
@@ -109,7 +108,11 @@ final class ScrcpyNativeSession: @unchecked Sendable {
             "stay_awake=true",
             "cleanup=false",
             "log_level=warn"
-        ].joined(separator: " ")
+        ]
+        if maxSize > 0 {
+            serverArgs.append("max_size=\(maxSize)")
+        }
+        let serverCmd = serverArgs.joined(separator: " ")
 
         proc.arguments = ["-s", serial, "shell", serverCmd]
         proc.environment = cli.buildEnvironment()

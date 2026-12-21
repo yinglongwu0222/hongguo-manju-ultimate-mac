@@ -2,22 +2,26 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-/// Native macOS Metal video surface hosting `AVSampleBufferDisplayLayer` directly inside the main `NSWindow`.
-/// Translates macOS mouse clicks, smooth trackpad 2-finger swipes, keyboard shortcuts, and text/paste
-/// directly into sub-millisecond Android touch/input events.
+/// Native macOS Metal video canvas hosting `AVSampleBufferDisplayLayer` directly inside the main `NSWindow`.
+/// Supports Retina HiDPI rendering, exact coordinate mapping for both Aspect-Fit and Edge-to-Edge Fill modes,
+/// silky MacBook trackpad 2-finger swiping, keyboard shortcuts, and direct clipboard paste.
 struct VideoCanvasView: NSViewRepresentable {
     let session: ScrcpyNativeSession
     let videoSize: CGSize
+    let fillMode: Bool
     let onToggleFullScreen: () -> Void
     let onToggleAlwaysOnTop: () -> Void
+    let onToggleFillMode: () -> Void
     let onPointerActivity: () -> Void
 
     func makeNSView(context: Context) -> VideoCanvasNSView {
         let view = VideoCanvasNSView()
         view.session = session
         view.videoSize = videoSize
+        view.fillMode = fillMode
         view.onToggleFullScreen = onToggleFullScreen
         view.onToggleAlwaysOnTop = onToggleAlwaysOnTop
+        view.onToggleFillMode = onToggleFillMode
         view.onPointerActivity = onPointerActivity
         session.attach(displayLayer: view.displayLayer)
         return view
@@ -26,9 +30,12 @@ struct VideoCanvasView: NSViewRepresentable {
     func updateNSView(_ nsView: VideoCanvasNSView, context: Context) {
         nsView.session = session
         nsView.videoSize = videoSize
+        nsView.fillMode = fillMode
         nsView.onToggleFullScreen = onToggleFullScreen
         nsView.onToggleAlwaysOnTop = onToggleAlwaysOnTop
+        nsView.onToggleFillMode = onToggleFillMode
         nsView.onPointerActivity = onPointerActivity
+        nsView.applyGravityAndScale()
         session.attach(displayLayer: nsView.displayLayer)
         nsView.needsLayout = true
     }
@@ -38,9 +45,11 @@ final class VideoCanvasNSView: NSView {
     let displayLayer = AVSampleBufferDisplayLayer()
 
     weak var session: ScrcpyNativeSession?
-    var videoSize: CGSize = CGSize(width: 576, height: 1280)
+    var videoSize: CGSize = CGSize(width: 1080, height: 1920)
+    var fillMode: Bool = false
     var onToggleFullScreen: (() -> Void)?
     var onToggleAlwaysOnTop: (() -> Void)?
+    var onToggleFillMode: (() -> Void)?
     var onPointerActivity: (() -> Void)?
 
     private var isMouseDragging = false
@@ -68,6 +77,18 @@ final class VideoCanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+        applyGravityAndScale()
+    }
+
+    func applyGravityAndScale() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayLayer.videoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        if let scale = window?.backingScaleFactor {
+            displayLayer.contentsScale = scale
+            layer?.contentsScale = scale
+        }
+        CATransaction.commit()
     }
 
     override func layout() {
@@ -76,6 +97,7 @@ final class VideoCanvasNSView: NSView {
         CATransaction.setDisableActions(true)
         displayLayer.frame = bounds
         CATransaction.commit()
+        applyGravityAndScale()
     }
 
     override func updateTrackingAreas() {
@@ -95,7 +117,7 @@ final class VideoCanvasNSView: NSView {
         onPointerActivity?()
     }
 
-    // MARK: - Aspect-Fit Coordinate Mapping (Works identically in Windowed & Full Screen!)
+    // MARK: - Exact Coordinate Mapping (Supports both Aspect-Fit & Edge-to-Edge Aspect-Fill!)
 
     private func renderedVideoRect() -> CGRect {
         guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else {
@@ -103,14 +125,29 @@ final class VideoCanvasNSView: NSView {
         }
         let videoAspect = videoSize.width / videoSize.height
         let viewAspect = bounds.width / bounds.height
-        if viewAspect > videoAspect {
-            let h = bounds.height
-            let w = h * videoAspect
-            return CGRect(x: (bounds.width - w) / 2, y: 0, width: w, height: h)
+
+        if fillMode {
+            // resizeAspectFill: scales up to cover 100% of bounds, cropping overflow symmetrically
+            if viewAspect > videoAspect {
+                let w = bounds.width
+                let h = w / videoAspect
+                return CGRect(x: 0, y: (bounds.height - h) / 2, width: w, height: h)
+            } else {
+                let h = bounds.height
+                let w = h * videoAspect
+                return CGRect(x: (bounds.width - w) / 2, y: 0, width: w, height: h)
+            }
         } else {
-            let w = bounds.width
-            let h = w / videoAspect
-            return CGRect(x: 0, y: (bounds.height - h) / 2, width: w, height: h)
+            // resizeAspect: fits completely inside bounds
+            if viewAspect > videoAspect {
+                let h = bounds.height
+                let w = h * videoAspect
+                return CGRect(x: (bounds.width - w) / 2, y: 0, width: w, height: h)
+            } else {
+                let w = bounds.width
+                let h = w / videoAspect
+                return CGRect(x: 0, y: (bounds.height - h) / 2, width: w, height: h)
+            }
         }
     }
 
@@ -120,7 +157,6 @@ final class VideoCanvasNSView: NSView {
         guard rect.width > 1, rect.height > 1 else { return nil }
 
         let normX = (local.x - rect.minX) / rect.width
-        // NSView Y grows upward; Android Y grows downward
         let normY = 1.0 - ((local.y - rect.minY) / rect.height)
         guard normX >= -0.02, normX <= 1.02, normY >= -0.02, normY <= 1.02 else { return nil }
 
@@ -130,7 +166,7 @@ final class VideoCanvasNSView: NSView {
         return (ax, ay)
     }
 
-    // MARK: - Direct Mouse Touch (1:1 Sub-Millisecond)
+    // MARK: - Direct Mouse Touch
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -154,22 +190,19 @@ final class VideoCanvasNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        // Right click acts as quick Android Back
         session?.sendBack()
     }
 
-    // MARK: - Silky Native MacBook Trackpad 2-Finger Swipe -> Real-Time Android Touch Fling
+    // MARK: - Silky MacBook Trackpad 2-Finger Swipe
 
     override func scrollWheel(with event: NSEvent) {
         guard let session else { return }
-
-        // Ignore post-release macOS momentum frames so one flick never skips 2 episodes
         if !event.momentumPhase.isEmpty { return }
 
         if event.hasPreciseScrollingDeltas {
             let screen = session.currentScreenSize()
-            let scaleY: CGFloat = 2.6
-            let scaleX: CGFloat = 2.2
+            let scaleY: CGFloat = 3.0
+            let scaleX: CGFloat = 2.6
 
             switch event.phase {
             case .began:
@@ -201,7 +234,6 @@ final class VideoCanvasNSView: NSView {
                 break
             }
         } else {
-            // Standard external mouse scroll wheel -> debounced crisp episode swipe
             let now = Date().timeIntervalSinceReferenceDate
             guard now - lastWheelSwipeTime > 0.28, abs(event.scrollingDeltaY) > 0.1 else { return }
             lastWheelSwipeTime = now
@@ -213,12 +245,11 @@ final class VideoCanvasNSView: NSView {
         }
     }
 
-    // MARK: - Native macOS Keyboard Shortcuts & Direct Text / Paste
+    // MARK: - Keyboard Shortcuts & Text / Paste
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        // Cmd+V: instant clipboard paste into Hongguo search / SMS verification
         if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
             if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
                 session?.sendPasteClipboard(str)
@@ -226,40 +257,35 @@ final class VideoCanvasNSView: NSView {
             return
         }
 
-        // Cmd+Ctrl+F or Cmd+Return: standard macOS native fullscreen
         if (mods == [.command, .control] && event.charactersIgnoringModifiers?.lowercased() == "f")
             || (mods == .command && (event.keyCode == 36 || event.keyCode == 76)) {
             onToggleFullScreen?()
             return
         }
 
-        // Cmd+T: always-on-top PiP window
         if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t" {
             onToggleAlwaysOnTop?()
             return
         }
 
-        // Pass other Cmd shortcuts up to macOS menu bar
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "e" {
+            onToggleFillMode?()
+            return
+        }
+
         if mods.contains(.command) {
             super.keyDown(with: event)
             return
         }
 
         switch event.keyCode {
-        case 125: // Down Arrow -> Next Episode
-            session?.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
-        case 126: // Up Arrow -> Previous Episode
-            session?.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
-        case 49: // Space -> Play / Pause
-            session?.sendTapCenter()
-        case 53: // Esc -> Exit macOS FullScreen or Android Back
-            session?.sendBack()
-        case 51: // Delete / Backspace
-            session?.sendKeycode(67) // KEYCODE_DEL
-        case 36, 76: // Return / Enter
-            session?.sendKeycode(66) // KEYCODE_ENTER
+        case 125: session?.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
+        case 126: session?.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
+        case 49: session?.sendTapCenter()
+        case 53: session?.sendBack()
+        case 51: session?.sendKeycode(67)
+        case 36, 76: session?.sendKeycode(66)
         default:
-            // Direct typing (numbers for phone/SMS login, letters for search)
             if let chars = event.characters, !chars.isEmpty,
                chars.unicodeScalars.allSatisfy({ $0.value >= 32 }) {
                 session?.sendText(chars)

@@ -47,26 +47,28 @@ struct SettingsSheet: View {
         Form {
             Section("macOS 全屏与窗口") {
                 Toggle("点击「全屏观看」自动进入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
+                Toggle("全屏时无黑边铺满整块屏幕（裁切适配 16:10）", isOn: $controller.config.fillEntireScreenInFullScreen)
                 Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
                 Toggle("开启音频输出", isOn: $controller.config.enableAudio)
             }
 
-            Section("画面与流畅度（M 芯片硬件解码）") {
-                Picker("视频流清晰度", selection: $controller.config.streamQuality) {
+            Section("画面清晰度（1080P 原画零缩水）") {
+                Picker("虚拟画布比例", selection: $controller.config.resolution) {
+                    ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
+                        Text(r.title).tag(r)
+                    }
+                }
+                Picker("视频流输出", selection: $controller.config.streamQuality) {
                     ForEach(RuntimeConfig.StreamQuality.allCases) { q in
                         Text(q.title).tag(q)
                     }
                 }
-                Picker("目标帧率", selection: $controller.config.maxFPS) {
-                    Text("60 FPS（丝滑推荐）").tag(60)
-                    Text("30 FPS（更省电）").tag(30)
-                }
                 Picker("码率", selection: $controller.config.videoBitrateMbps) {
-                    Text("8 Mbps（轻量）").tag(8)
-                    Text("10 Mbps（高清推荐）").tag(10)
-                    Text("16 Mbps（极清）").tag(16)
+                    Text("16 Mbps（高清）").tag(16)
+                    Text("24 Mbps（极清原画推荐）").tag(24)
+                    Text("32 Mbps（无损感）").tag(32)
                 }
-                Button("应用画质并重连画面") {
+                Button("应用画质并刷新画面") {
                     controller.saveConfig()
                     dismiss()
                     Task { await controller.reconnectStream() }
@@ -77,8 +79,8 @@ struct SettingsSheet: View {
                 LabeledContent("触控板双指上下滑") { Text("跟手切集 / 滚动").foregroundStyle(.secondary) }
                 LabeledContent("↑ / ↓ 方向键") { Text("上一集 / 下一集").foregroundStyle(.secondary) }
                 LabeledContent("空格 / Esc / 右键") { Text("暂停播放 / 返回").foregroundStyle(.secondary) }
-                LabeledContent("⌃⌘F 或 ⌘回车") { Text("macOS 原生全屏").foregroundStyle(.secondary) }
-                LabeledContent("⌘T / ⌘V") { Text("置顶小窗 / 粘贴文本").foregroundStyle(.secondary) }
+                LabeledContent("⌃⌘F / ⌘E") { Text("原生全屏 / 无黑边铺满").foregroundStyle(.secondary) }
+                LabeledContent("⌘T / ⌘V") { Text("置顶小窗 / 粘贴验证码").foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
@@ -104,6 +106,15 @@ struct SettingsSheet: View {
                 Text("提示：也可直接把新的官方 .apk 文件拖进观剧窗口，自动覆盖升级。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("登录态持久化与数据安全") {
+                Text("退出软件会自动同步磁盘并保存快照，登录状态、追剧记录与收藏永久保留。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("立即备份当前登录态与追剧数据") {
+                    Task { await controller.backupUserAccountData() }
+                }
             }
 
             Section("底层内核（纯净 AOSP 14 · 零弹窗）") {

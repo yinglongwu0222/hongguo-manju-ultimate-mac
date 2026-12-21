@@ -23,7 +23,7 @@ final class HongguoController: ObservableObject {
     @Published var config: RuntimeConfig
     @Published var envStatus: EnvironmentStatus
     @Published var state: TheaterState = .launching("正在进入红果漫剧...")
-    @Published var videoSize: CGSize = CGSize(width: 576, height: 1280)
+    @Published var videoSize: CGSize = CGSize(width: 1080, height: 1920)
     @Published var isLandscapeVideo: Bool = false
     @Published var isWindowFullScreen: Bool = false
     @Published var installedVersion: String?
@@ -201,8 +201,11 @@ final class HongguoController: ObservableObject {
         streamSession.stop()
         state = .launching("正在应用新设置并重启引擎...")
         if let serial = activeSerial {
+            if let adb = cli.findADB() {
+                _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
+            }
             await cli.gracefulStopEmulator(serial: serial)
-            for _ in 0..<25 {
+            for _ in 0..<30 {
                 if await cli.queryEmulatorResourceUsage() == nil { break }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
@@ -211,18 +214,63 @@ final class HongguoController: ObservableObject {
         await launchTheater(coldBoot: true)
     }
 
+    /// Flushes Android filesystem (`adb shell sync`) and waits for Quick Boot snapshot + userdata disk flush
+    /// so ByteDance login tokens, cookies, and watch history NEVER get lost on quit!
     func synchronousShutdownForTermination() {
         stopSleepAssertion()
         streamSession.stop()
         if let adb = cli.findADB(), let serial = activeSerial {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: adb)
-            p.arguments = ["-s", serial, "emu", "kill"]
-            p.environment = cli.buildEnvironment()
-            try? p.run()
-            p.waitUntilExit()
+            let syncProc = Process()
+            syncProc.executableURL = URL(fileURLWithPath: adb)
+            syncProc.arguments = ["-s", serial, "shell", "sync"]
+            syncProc.environment = cli.buildEnvironment()
+            try? syncProc.run()
+            syncProc.waitUntilExit()
+
+            let killProc = Process()
+            killProc.executableURL = URL(fileURLWithPath: adb)
+            killProc.arguments = ["-s", serial, "emu", "kill"]
+            killProc.environment = cli.buildEnvironment()
+            try? killProc.run()
+            killProc.waitUntilExit()
+
+            // Wait up to 10s for QEMU to finish saving Quick Boot snapshot & closing userdata-qemu.img.qcow2 cleanly
+            if let emu = emulatorProcess {
+                let deadline = Date().addingTimeInterval(10.0)
+                while emu.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
         } else if let emu = emulatorProcess, emu.isRunning {
             emu.terminate()
+        }
+    }
+
+    func toggleVideoFillMode() {
+        config.fillEntireScreenInFullScreen.toggle()
+        config.save()
+        showToast(config.fillEntireScreenInFullScreen ? "全屏模式：无黑边铺满屏幕" : "全屏模式：16:9 完整原比例")
+    }
+
+    func backupUserAccountData() async {
+        let fm = FileManager.default
+        let userdata = RuntimeConfig.avdDirectory.appendingPathComponent("userdata-qemu.img.qcow2")
+        guard fm.fileExists(atPath: userdata.path) else {
+            showToast("尚未生成账户数据文件")
+            return
+        }
+        if let serial = activeSerial, let adb = cli.findADB() {
+            _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
+        }
+        do {
+            try fm.createDirectory(at: RuntimeConfig.backupDirectory, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let dest = RuntimeConfig.backupDirectory.appendingPathComponent("hongguo-userdata-\(formatter.string(from: Date())).qcow2")
+            try fm.copyItem(at: userdata, to: dest)
+            showToast("已备份登录态与追剧数据至 \(dest.lastPathComponent)")
+        } catch {
+            showToast("备份失败：\(error.localizedDescription)")
         }
     }
 

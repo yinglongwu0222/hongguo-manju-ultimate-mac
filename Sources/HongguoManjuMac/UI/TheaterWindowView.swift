@@ -24,8 +24,10 @@ struct TheaterWindowView: View {
             VideoCanvasView(
                 session: controller.streamSession,
                 videoSize: controller.videoSize,
+                fillMode: controller.isWindowFullScreen && controller.config.fillEntireScreenInFullScreen,
                 onToggleFullScreen: { controller.toggleNativeFullScreen() },
                 onToggleAlwaysOnTop: { controller.toggleAlwaysOnTop() },
+                onToggleFillMode: { controller.toggleVideoFillMode() },
                 onPointerActivity: { revealHoverBarTemporarily() }
             )
             .ignoresSafeArea()
@@ -82,7 +84,7 @@ struct TheaterWindowView: View {
                     .padding(12)
             }
         }
-        .frame(minWidth: 360, idealWidth: 420, minHeight: 540, idealHeight: 880)
+        .frame(minWidth: 360, idealWidth: 450, minHeight: 540, idealHeight: 800)
         .background(WindowAccessor { win in
             controller.attachMainWindow(win)
         })
@@ -115,15 +117,24 @@ struct TheaterWindowView: View {
                 .blur(radius: 90)
 
             VStack(spacing: 20) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(LinearGradient(colors: [brandRed, brandOrange], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 82, height: 82)
-                        .shadow(color: brandRed.opacity(0.45), radius: 24, y: 10)
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: 3)
+                if let iconImage = NSImage(contentsOf: RuntimeConfig.officialIconFile) {
+                    Image(nsImage: iconImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 86, height: 86)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .shadow(color: Color(red: 0.05, green: 0.92, blue: 0.75).opacity(0.38), radius: 22, y: 10)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(LinearGradient(colors: [brandRed, brandOrange], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 82, height: 82)
+                            .shadow(color: brandRed.opacity(0.45), radius: 24, y: 10)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: 3)
+                    }
                 }
 
                 Text("红果漫剧")
@@ -202,6 +213,15 @@ struct TheaterWindowView: View {
                 help: "置顶小窗 (⌘T)"
             ) {
                 controller.toggleAlwaysOnTop()
+            }
+            if controller.isWindowFullScreen {
+                barIconButton(
+                    icon: controller.config.fillEntireScreenInFullScreen ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
+                    active: controller.config.fillEntireScreenInFullScreen,
+                    help: "切换铺满全屏 / 16:9 原比例 (⌘E)"
+                ) {
+                    controller.toggleVideoFillMode()
+                }
             }
             barIconButton(
                 icon: controller.isWindowFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",

@@ -26,7 +26,7 @@ struct HongguoManjuApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 420, height: 880)
+        .defaultSize(width: 450, height: 800)
         .commands {
             CommandMenu("观剧控制") {
                 Button("下一集") { controller.nextEpisode() }
@@ -36,6 +36,8 @@ struct HongguoManjuApp: App {
                 Divider()
                 Button("macOS 原生全屏") { controller.toggleNativeFullScreen() }
                     .keyboardShortcut("f", modifiers: [.command, .control])
+                Button("全屏铺满 / 原比例") { controller.toggleVideoFillMode() }
+                    .keyboardShortcut("e", modifiers: [.command])
                 Button("置顶小窗") { controller.toggleAlwaysOnTop() }
                     .keyboardShortcut("t", modifiers: [.command])
                 Button("强制旋转屏幕") { controller.toggleRotate() }
