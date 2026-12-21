@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+*.dmg
+*.app
+*.apk
+*.log
+*.xcuserdatad
