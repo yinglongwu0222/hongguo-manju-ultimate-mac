@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+        true
     }
 }
 
@@ -20,63 +20,29 @@ struct HongguoManjuApp: App {
 
     var body: some Scene {
         WindowGroup("红果漫剧") {
-            MainView(controller: controller)
+            TheaterWindowView(controller: controller)
                 .onAppear {
                     appDelegate.controller = controller
                 }
         }
-        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 420, height: 880)
         .commands {
-            CommandMenu("红果控制") {
-                Button("启动 / 切回红果漫剧") {
-                    Task {
-                        if controller.phase == .running {
-                            await controller.relaunchHongguoInsideKernel()
-                        } else {
-                            await controller.startHongguo()
-                        }
-                    }
-                }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
-
+            CommandMenu("观剧控制") {
+                Button("下一集") { controller.nextEpisode() }
+                Button("上一集") { controller.previousEpisode() }
+                Button("暂停 / 播放") { controller.togglePlayPause() }
+                Button("返回") { controller.goBack() }
                 Divider()
-
-                Button("上一集") {
-                    Task { await controller.previousEpisode() }
-                }
-                .keyboardShortcut(.upArrow, modifiers: [.command])
-
-                Button("下一集") {
-                    Task { await controller.nextEpisode() }
-                }
-                .keyboardShortcut(.downArrow, modifiers: [.command])
-
-                Button("暂停 / 播放") {
-                    Task { await controller.togglePlayPause() }
-                }
-                .keyboardShortcut("p", modifiers: [.command])
-
-                Button("返回上一页") {
-                    Task { await controller.goBack() }
-                }
-                .keyboardShortcut("[", modifiers: [.command])
-
+                Button("macOS 原生全屏") { controller.toggleNativeFullScreen() }
+                    .keyboardShortcut("f", modifiers: [.command, .control])
+                Button("置顶小窗") { controller.toggleAlwaysOnTop() }
+                    .keyboardShortcut("t", modifiers: [.command])
+                Button("强制旋转屏幕") { controller.toggleRotate() }
+                    .keyboardShortcut("r", modifiers: [.command])
                 Divider()
-
-                Button("切换竖屏 / 横屏") {
-                    Task { await controller.toggleOrientation() }
-                }
-                .keyboardShortcut("r", modifiers: [.command])
-
-                Button("切换置顶小窗") {
-                    controller.toggleAlwaysOnTop()
-                }
-                .keyboardShortcut("t", modifiers: [.command])
-
-                Divider()
-
-                Button("检查官网红果更新") {
-                    Task { await controller.checkOfficialAPKUpdate() }
+                Button("从官网检查更新红果") {
+                    Task { await controller.checkAndUpdateFromOfficialSite() }
                 }
                 .keyboardShortcut("u", modifiers: [.command])
             }

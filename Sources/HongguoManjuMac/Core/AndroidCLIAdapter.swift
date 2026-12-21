@@ -374,7 +374,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "hw.lcd.width": "\(config.resolution.width)",
             "hw.lcd.height": "\(config.resolution.height)",
             "hw.lcd.density": "\(config.resolution.density)",
-            "hw.lcd.vsync": "\(config.refreshRateHz)",
+            "hw.lcd.vsync": "60",
             "skin.name": "\(config.resolution.width)x\(config.resolution.height)",
             "skin.path": "_no_skin",
             "skin.dynamic": "yes",
@@ -409,7 +409,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         for (key, val) in overrides.sorted(by: { $0.key < $1.key }) where !seen.contains(key) {
             outputLines.append("\(key)=\(val)")
         }
-        try (outputLines.joined(separator: "\n") + "\n").write(to: avdConfigURL, atomically: true, encoding: .utf8)
+        let newContent = outputLines.joined(separator: "\n") + "\n"
+        // If hardware specs (cores/RAM/resolution) changed, remove stale snapshot so QEMU never hangs offline trying to restore mismatched hardware state
+        if newContent != existing {
+            let snapshotsDir = RuntimeConfig.avdDirectory.appendingPathComponent("snapshots")
+            try? fm.removeItem(at: snapshotsDir)
+            try newContent.write(to: avdConfigURL, atomically: true, encoding: .utf8)
+        }
     }
 
     // MARK: - Emulator & Display Process Management
@@ -426,7 +432,9 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return nil
     }
 
-    func spawnEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
+    /// Spawns Pure AOSP 14 completely silently in the background (`-no-window`).
+    /// The user NEVER sees any Android emulator window — everything renders natively in our Swift macOS window.
+    func spawnHeadlessEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let emulator = findEmulator() else {
             throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator。"])
         }
@@ -436,16 +444,16 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         proc.executableURL = URL(fileURLWithPath: emulator)
         var args = [
             "-avd", RuntimeConfig.defaultAVDName,
+            "-no-window",
             "-no-boot-anim",
             "-gpu", config.gpuMode,
+            "-cores", "\(config.cpuCores)",
+            "-memory", "\(config.ramMB)",
             "-netdelay", "none",
             "-netspeed", "full"
         ]
         if coldBoot {
             args.append("-no-snapshot-load")
-        }
-        if config.displayMode == .pureWindow {
-            args.append("-no-window")
         }
         proc.arguments = args
         proc.environment = buildEnvironment()
@@ -482,54 +490,9 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         throw NSError(domain: "HongguoManjuMac", code: 2003, userInfo: [NSLocalizedDescriptionKey: "等待 ARM64 内核启动超时。"])
     }
 
-    /// Lightweight scrcpy window tuned to avoid software encoder choke (caps long edge at 1080px, 0 buffer).
-    func spawnScrcpyWindow(serial: String, config: RuntimeConfig, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
-        guard let scrcpy = findScrcpy() else {
-            throw NSError(domain: "HongguoManjuMac", code: 2004, userInfo: [NSLocalizedDescriptionKey: "未找到 scrcpy。"])
-        }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: scrcpy)
-        var args = [
-            "-s", serial,
-            "--window-title", RuntimeConfig.appDisplayName,
-            "--render-driver=metal",
-            "--max-size=1080",
-            "--max-fps=\(config.maxFPS)",
-            "--video-codec=h264",
-            "--video-bit-rate=\(config.videoBitrateMbps)M",
-            "--video-buffer=0",
-            "--shortcut-mod=lsuper",
-            "--stay-awake"
-        ]
-        if config.enableAudio {
-            args.append(contentsOf: ["--audio-codec=opus", "--audio-buffer=30"])
-        } else {
-            args.append("--no-audio")
-        }
-        if config.alwaysOnTop { args.append("--always-on-top") }
-        if config.borderlessWindow { args.append("--window-borderless") }
-
-        proc.arguments = args
-        proc.environment = buildEnvironment()
-
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if !data.isEmpty, let text = String(data: data, encoding: .utf8) {
-                onOutput(text)
-            }
-        }
-
-        try proc.run()
-        return proc
-    }
-
     // MARK: - Dedicated Hongguo Manju ADB Tuning & Controls
 
-    func applyGuestPerformanceTweaks(serial: String, disableGMS: Bool) async {
+    func applyGuestPerformanceTweaks(serial: String) async {
         guard let adb = findADB() else { return }
         let script = """
         settings put secure immersive_mode_confirmations confirmed

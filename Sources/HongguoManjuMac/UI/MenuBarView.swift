@@ -5,50 +5,32 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("红果漫剧 · M 芯片专版")
+            Text("红果漫剧 macOS 专版")
                 .font(.headline)
-            Text(controller.phase.label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Divider()
-
-            if controller.phase == .running {
-                Button("切回红果剧场") {
-                    Task { await controller.relaunchHongguoInsideKernel() }
-                }
-                Button("下一集") {
-                    Task { await controller.nextEpisode() }
-                }
-                Button("上一集") {
-                    Task { await controller.previousEpisode() }
-                }
-                Button("暂停 / 播放") {
-                    Task { await controller.togglePlayPause() }
-                }
-                Divider()
-                Button(controller.config.orientation == .landscape ? "切换为竖屏" : "切换为横屏") {
-                    Task { await controller.toggleOrientation() }
-                }
-                Button(controller.config.showFloatingHUD ? "隐藏悬浮玻璃控制条" : "显示悬浮玻璃控制条") {
-                    controller.config.showFloatingHUD.toggle()
-                    controller.saveConfig()
-                }
-                Divider()
-                Button("安全关闭红果剧场") {
-                    Task { await controller.stopAll() }
-                }
-            } else {
-                Button("进入红果剧场") {
-                    Task { await controller.startHongguo() }
-                }
-                .disabled(controller.phase.isBusy)
+            if let ver = controller.installedVersion {
+                Text("红果 v\(ver)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-
             Divider()
-            Button("显示主控台") {
-                controller.showMainWindow()
+            Button("显示红果窗口") {
+                NSApp.activate(ignoringOtherApps: true)
+                controller.mainWindow?.makeKeyAndOrderFront(nil)
             }
+            Button(controller.isWindowFullScreen ? "退出 macOS 全屏" : "进入 macOS 原生全屏") {
+                controller.toggleNativeFullScreen()
+            }
+            Button(controller.config.alwaysOnTop ? "取消置顶小窗" : "开启置顶小窗") {
+                controller.toggleAlwaysOnTop()
+            }
+            Divider()
+            Button("从官网检查红果新版") {
+                Task { await controller.checkAndUpdateFromOfficialSite() }
+            }
+            Button("重新连接画面") {
+                Task { await controller.reconnectStream() }
+            }
+            Divider()
             Button("退出红果漫剧") {
                 NSApp.terminate(nil)
             }

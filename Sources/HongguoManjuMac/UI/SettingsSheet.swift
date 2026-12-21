@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsSheet: View {
     @ObservedObject var controller: HongguoController
@@ -8,7 +9,7 @@ struct SettingsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("红果漫剧专版设置")
+                Text("红果漫剧 · 设置")
                     .font(.title3.bold())
                 Spacer()
                 Button("完成") {
@@ -21,8 +22,8 @@ struct SettingsSheet: View {
             .padding(.vertical, 14)
 
             Picker("", selection: $selectedTab) {
-                Text("流畅度与画面").tag(0)
-                Text("环境与更新").tag(1)
+                Text("画质与体验").tag(0)
+                Text("红果更新与环境").tag(1)
                 Text("运行日志").tag(2)
             }
             .pickerStyle(.segmented)
@@ -31,118 +32,94 @@ struct SettingsSheet: View {
 
             Divider()
 
-            Group {
-                if selectedTab == 0 {
-                    performanceTab
-                } else if selectedTab == 1 {
-                    environmentTab
-                } else {
-                    logsTab
-                }
+            if selectedTab == 0 {
+                playbackTab
+            } else if selectedTab == 1 {
+                updateAndEnvTab
+            } else {
+                logsTab
             }
         }
-        .frame(width: 520, height: 540)
+        .frame(width: 480, height: 480)
     }
 
-    private var performanceTab: some View {
+    private var playbackTab: some View {
         Form {
-            Section("渲染管线（决定丝滑度的核心）") {
-                Picker("画面输出模式", selection: $controller.config.displayMode) {
-                    ForEach(RuntimeConfig.DisplayMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+            Section("macOS 全屏与窗口") {
+                Toggle("点击「全屏观看」自动进入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
+                Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
+                Toggle("开启音频输出", isOn: $controller.config.enableAudio)
+            }
+
+            Section("画面与流畅度（M 芯片硬件解码）") {
+                Picker("视频流清晰度", selection: $controller.config.streamQuality) {
+                    ForEach(RuntimeConfig.StreamQuality.allCases) { q in
+                        Text(q.title).tag(q)
                     }
                 }
-                Text(controller.config.displayMode.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("刷新率 (VSync)", selection: $controller.config.refreshRateHz) {
-                    Text("60 Hz 稳帧丝滑（推荐）").tag(60)
-                    Text("90 Hz 尝试高刷").tag(90)
+                Picker("目标帧率", selection: $controller.config.maxFPS) {
+                    Text("60 FPS（丝滑推荐）").tag(60)
+                    Text("30 FPS（更省电）").tag(30)
                 }
-
-                Picker("虚拟画布分辨率", selection: $controller.config.resolution) {
-                    ForEach(RuntimeConfig.ResolutionPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
-                    }
+                Picker("码率", selection: $controller.config.videoBitrateMbps) {
+                    Text("8 Mbps（轻量）").tag(8)
+                    Text("10 Mbps（高清推荐）").tag(10)
+                    Text("16 Mbps（极清）").tag(16)
+                }
+                Button("应用画质并重连画面") {
+                    controller.saveConfig()
+                    dismiss()
+                    Task { await controller.reconnectStream() }
                 }
             }
 
-            Section("M 芯片硬件资源分配") {
-                Picker("CPU 性能核心", selection: $controller.config.cpuCores) {
-                    Text("4 核（低中断开销推荐）").tag(4)
-                    Text("6 核（多任务高并发）").tag(6)
-                }
-                Picker("内存配额", selection: $controller.config.ramMB) {
-                    Text("6 GB（零 Swap 抖动推荐）").tag(6144)
-                    Text("4 GB（轻量）").tag(4096)
-                }
-                Text("内核已切换至纯净 AOSP Android 14（原生 GLES 3.0 Metal、零 Google 弹窗、无打孔边框）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("macOS 原生交互") {
-                Toggle("观剧时显示 macOS 磨砂玻璃悬浮控制条", isOn: $controller.config.showFloatingHUD)
-                Toggle("进入剧场后自动隐藏主控台窗口", isOn: $controller.config.autoHideMainWindowWhenRunning)
-                if controller.config.displayMode == .pureWindow {
-                    Toggle("悬浮小窗默认置顶", isOn: $controller.config.alwaysOnTop)
-                    Toggle("无标题栏无边框模式", isOn: $controller.config.borderlessWindow)
-                }
-            }
-
-            if controller.phase == .running {
-                Section {
-                    Button("立即冷重启内核使新性能参数生效") {
-                        controller.saveConfig()
-                        dismiss()
-                        Task { await controller.restartWithCurrentPerformanceConfig() }
-                    }
-                }
+            Section("快捷键速查") {
+                LabeledContent("触控板双指上下滑") { Text("跟手切集 / 滚动").foregroundStyle(.secondary) }
+                LabeledContent("↑ / ↓ 方向键") { Text("上一集 / 下一集").foregroundStyle(.secondary) }
+                LabeledContent("空格 / Esc / 右键") { Text("暂停播放 / 返回").foregroundStyle(.secondary) }
+                LabeledContent("⌃⌘F 或 ⌘回车") { Text("macOS 原生全屏").foregroundStyle(.secondary) }
+                LabeledContent("⌘T / ⌘V") { Text("置顶小窗 / 粘贴文本").foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
     }
 
-    private var environmentTab: some View {
+    private var updateAndEnvTab: some View {
         Form {
-            Section("红果漫剧 APK 版本") {
-                LabeledContent("当前已安装") {
-                    Text(controller.installedVersion.map { "v\($0)" } ?? "未检测（启动后读取）")
+            Section("红果漫剧官方 APK 更新（保留登录与追剧数据）") {
+                LabeledContent("当前版本") {
+                    Text(controller.installedVersion.map { "v\($0)" } ?? "读取中...")
                 }
                 HStack {
-                    Button(controller.isCheckingUpdate ? "正在查询官网..." : "检查官网最新版") {
-                        Task { await controller.checkOfficialAPKUpdate() }
+                    Button(controller.isCheckingUpdate ? "正在检查..." : "从官网检查并一键升级") {
+                        dismiss()
+                        Task { await controller.checkAndUpdateFromOfficialSite() }
                     }
                     .disabled(controller.isCheckingUpdate)
-                    Button("一键从官网覆盖升级") {
-                        dismiss()
-                        Task { await controller.updateFromOfficialSite() }
-                    }
-                    .disabled(controller.phase.isBusy)
-                }
-            }
 
-            Section("Apple Silicon 底层依赖自检") {
-                envLine("Apple Silicon ARM64", ok: controller.envStatus.isAppleSilicon)
-                envLine("OpenJDK 17", ok: controller.envStatus.javaHome != nil)
-                envLine("Google ARM64 Emulator & ADB", ok: controller.envStatus.emulatorPath != nil && controller.envStatus.adbPath != nil)
-                envLine("Pure AOSP Android 14 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
-                envLine("红果专用虚拟设备", ok: controller.envStatus.hasAVD)
-                envLine("scrcpy 悬浮窗组件", ok: controller.envStatus.scrcpyPath != nil)
-
-                if !controller.envStatus.missingSummary.isEmpty {
-                    Button("一键补全缺失环境") {
-                        dismiss()
-                        Task { await controller.bootstrapEnvironment() }
+                    Button("导入本地 APK...") {
+                        chooseLocalAPK()
                     }
                 }
+                Text("提示：也可直接把新的官方 .apk 文件拖进观剧窗口，自动覆盖升级。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Section("独立数据目录（升级 App 不丢数据）") {
-                LabeledContent("Android SDK") { Text(controller.envStatus.sdkRoot).font(.caption.monospaced()).lineLimit(1) }
-                LabeledContent("虚拟设备") { Text(RuntimeConfig.avdDirectory.path).font(.caption.monospaced()).lineLimit(1) }
-                LabeledContent("APK 缓存") { Text(RuntimeConfig.apkCacheDirectory.path).font(.caption.monospaced()).lineLimit(1) }
+            Section("底层内核（纯净 AOSP 14 · 零弹窗）") {
+                Picker("CPU 核数", selection: $controller.config.cpuCores) {
+                    Text("6 核（流畅推流推荐）").tag(6)
+                    Text("4 核（省电）").tag(4)
+                }
+                Picker("内存配额", selection: $controller.config.ramMB) {
+                    Text("6 GB（零 Swap 推荐）").tag(6144)
+                    Text("4 GB").tag(4096)
+                }
+                Button("冷重启内核使核数/内存生效") {
+                    controller.saveConfig()
+                    dismiss()
+                    Task { await controller.restartKernelAndStream() }
+                }
             }
         }
         .formStyle(.grouped)
@@ -151,17 +128,9 @@ struct SettingsSheet: View {
     private var logsTab: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("共 \(controller.logs.count) 条日志")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("共 \(controller.logs.count) 条日志").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if controller.phase == .running {
-                    Text(String(format: "CPU %.0f%% · RAM %d MB", controller.cpuPercent, controller.ramMB))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Button("清空") { controller.logs.removeAll() }
-                    .buttonStyle(.link)
+                Button("清空") { controller.logs.removeAll() }.buttonStyle(.link)
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -181,12 +150,14 @@ struct SettingsSheet: View {
         .padding(.bottom, 12)
     }
 
-    private func envLine(_ title: String, ok: Bool) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(ok ? .green : .orange)
+    private func chooseLocalAPK() {
+        let panel = NSOpenPanel()
+        panel.title = "选择红果漫剧官方 APK"
+        panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            dismiss()
+            Task { await controller.importAndInstallLocalAPK(url) }
         }
     }
 }

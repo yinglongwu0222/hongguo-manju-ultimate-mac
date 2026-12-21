@@ -3,346 +3,217 @@ import Combine
 import Foundation
 import SwiftUI
 
-enum EnginePhase: Equatable {
-    case idle
-    case bootstrapping
-    case bootingKernel
-    case downloadingAPK(Double)
-    case installingAPK
-    case running
-    case stopping
+enum TheaterState: Equatable {
+    case launching(String)
+    case downloadingAPK(Double, String)
+    case streaming
     case error(String)
 
-    var label: String {
-        switch self {
-        case .idle: return "准备就绪"
-        case .bootstrapping: return "正在自动配置 Apple Silicon 运行环境..."
-        case .bootingKernel: return "正在启动 Pure AOSP 15 Metal 内核..."
-        case .downloadingAPK(let p): return String(format: "正在从官网拉取红果漫剧（%.0f%%）...", p * 100)
-        case .installingAPK: return "正在安装并预编译 ARM64 原生指令..."
-        case .running: return "剧场放映中"
-        case .stopping: return "正在保存快照并安全关闭..."
-        case .error(let msg): return "运行异常：\(msg)"
-        }
-    }
-
-    var isBusy: Bool {
-        switch self {
-        case .bootstrapping, .bootingKernel, .downloadingAPK, .installingAPK, .stopping:
-            return true
-        default:
-            return false
-        }
+    var isStreaming: Bool {
+        if case .streaming = self { return true }
+        return false
     }
 }
 
+/// Zero-click single-window controller for 红果漫剧 macOS 原生专版.
+/// Opens the app -> silently boots headless ARM64 Pure AOSP 14 -> renders live VideoToolbox video
+/// directly inside the single native macOS window -> auto-enters real macOS Full Screen on landscape!
 @MainActor
 final class HongguoController: ObservableObject {
     @Published var config: RuntimeConfig
     @Published var envStatus: EnvironmentStatus
-    @Published var phase: EnginePhase = .idle
-    @Published var activeSerial: String?
+    @Published var state: TheaterState = .launching("正在进入红果漫剧...")
+    @Published var videoSize: CGSize = CGSize(width: 576, height: 1280)
+    @Published var isLandscapeVideo: Bool = false
+    @Published var isWindowFullScreen: Bool = false
     @Published var installedVersion: String?
     @Published var latestOfficialRelease: OfficialAPKRelease?
     @Published var isCheckingUpdate: Bool = false
-    @Published var statusNote: String = "Apple Silicon Metal 直出 · 零软编码延迟"
-    @Published var cpuPercent: Double = 0
-    @Published var ramMB: Int = 0
+    @Published var toastMessage: String?
     @Published var logs: [String] = []
-    @Published var isDisplayWindowActive: Bool = false
 
     let cli = AndroidCLIAdapter()
     let updater = APKUpdater()
-    let floatingHUD = FloatingHUDController()
+    let streamSession = ScrcpyNativeSession()
 
+    weak var mainWindow: NSWindow?
+
+    private var activeSerial: String?
     private var emulatorProcess: Process?
-    private var scrcpyProcess: Process?
-    private var monitorTask: Task<Void, Never>?
     private var sleepActivity: NSObjectProtocol?
+    private var hasBootedOnce = false
+    private var wasFullScreenBeforeLandscape = false
+    private var toastTask: Task<Void, Never>?
 
     init() {
         self.config = RuntimeConfig.load()
         self.envStatus = cli.inspectEnvironment()
-        appendLog("红果漫剧 macOS 专版已启动（\(config.refreshRateHz)Hz / \(config.displayMode.rawValue)）")
+        wireStreamCallbacks()
+    }
 
+    func startAutomaticallyIfNeeded() {
+        guard !hasBootedOnce else { return }
+        hasBootedOnce = true
         Task {
-            await detectExistingSession()
+            await launchTheater()
         }
     }
 
-    func appendLog(_ message: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        logs.append("[\(formatter.string(from: Date()))] \(message)")
-        if logs.count > 250 {
-            logs.removeFirst(logs.count - 250)
+    func attachMainWindow(_ window: NSWindow) {
+        if mainWindow === window { return }
+        mainWindow = window
+        window.title = RuntimeConfig.appDisplayName
+        window.backgroundColor = .black
+        window.isOpaque = true
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.isMovableByWindowBackground = false
+        window.level = config.alwaysOnTop ? .floating : .normal
+
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didEnterFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.isWindowFullScreen = true }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.isWindowFullScreen = false }
         }
     }
 
-    func refreshEnvironment() {
+    // MARK: - Core Single-Window Boot Pipeline
+
+    func launchTheater(coldBoot: Bool = false) async {
         envStatus = cli.inspectEnvironment()
-    }
-
-    func saveConfig() {
-        config.save()
-        try? cli.applyAVDConfig(config: config)
-        if phase == .running {
-            if config.showFloatingHUD {
-                showHUD()
-            } else {
-                floatingHUD.hide()
-            }
-        }
-    }
-
-    func showMainWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        for win in NSApp.windows where win.canBecomeMain && !(win is NSPanel) {
-            win.makeKeyAndOrderFront(nil)
-        }
-    }
-
-    func hideMainWindowIfConfigured() {
-        guard config.autoHideMainWindowWhenRunning else { return }
-        for win in NSApp.windows where win.canBecomeMain && !(win is NSPanel) {
-            win.orderOut(nil)
-        }
-    }
-
-    private func showHUD() {
-        guard config.showFloatingHUD else { return }
-        floatingHUD.show(controller: self) { [weak self] in
-            self?.showMainWindow()
-        }
-    }
-
-    private func detectExistingSession() async {
-        refreshEnvironment()
-        if let serial = await cli.activeEmulatorSerial() {
-            activeSerial = serial
-            installedVersion = await cli.installedHongguoVersion(serial: serial)
-            phase = .running
-            isDisplayWindowActive = (config.displayMode == .directEmulator)
-            statusNote = "红果漫剧 v\(installedVersion ?? "-") 正在运行（\(config.refreshRateHz)Hz Metal）"
-            appendLog("已接管运行中的内核：\(serial)")
-            startSleepAssertion()
-            startResourceMonitor()
-            showHUD()
-        }
-    }
-
-    // MARK: - Environment Bootstrap
-
-    func bootstrapEnvironment() async {
-        guard !phase.isBusy else { return }
-        phase = .bootstrapping
-        statusNote = "首次启动正在自动配置 M 芯片底层环境..."
-        appendLog("开始一键环境配置")
+        state = .launching("正在唤醒红果漫剧...")
+        appendLog("启动红果剧场（Single-Window VideoToolbox Mode）")
 
         do {
-            try await cli.bootstrapMissingTools { [weak self] line in
-                Task { @MainActor in
-                    self?.statusNote = line
-                    self?.appendLog(line)
+            // 1. Auto-bootstrap if fresh Mac
+            if !envStatus.isReadyForPureWindow {
+                state = .launching("首次打开，正在自动配置 Apple Silicon 运行环境...")
+                try await cli.bootstrapMissingTools { [weak self] msg in
+                    Task { @MainActor in
+                        self?.state = .launching(msg)
+                        self?.appendLog(msg)
+                    }
                 }
+                envStatus = cli.inspectEnvironment()
             }
-            refreshEnvironment()
-            phase = .idle
-            statusNote = "环境就绪，点击「进入红果剧场」即刻观看"
-        } catch {
-            phase = .error(error.localizedDescription)
-            statusNote = error.localizedDescription
-            appendLog("环境配置失败：\(error.localizedDescription)")
-        }
-    }
 
-    // MARK: - Launch & Lifecycle
-
-    func startHongguo(coldBoot: Bool = false) async {
-        guard !phase.isBusy else { return }
-        refreshEnvironment()
-
-        let envReady = config.displayMode == .pureWindow ? envStatus.isReadyForPureWindow : envStatus.isReadyForDirectEmulator
-        if !envReady {
-            await bootstrapEnvironment()
-            refreshEnvironment()
-            if case .error = phase { return }
-        }
-
-        do {
+            // 2. Start or reuse silent headless ARM64 Pure AOSP 14 kernel
             let serial: String
             if let existing = await cli.activeEmulatorSerial() {
                 serial = existing
-                appendLog("复用正在运行的内核：\(serial)")
+                appendLog("秒连已运行的后台内核：\(serial)")
             } else {
-                phase = .bootingKernel
-                statusNote = "正在以 M 芯片 Metal + ASG 零拷贝通道拉起红果剧场..."
-                appendLog("启动 AVD: \(RuntimeConfig.defaultAVDName) (\(config.cpuCores)核/\(config.ramMB)MB/\(config.refreshRateHz)Hz)")
-
-                let proc = try cli.spawnEmulator(config: config, coldBoot: coldBoot) { [weak self] output in
-                    let lines = output.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                    guard let last = lines.last else { return }
-                    if last.contains("ERROR") || last.contains("FATAL") || last.contains("Boot completed") {
-                        Task { @MainActor in self?.appendLog("[Kernel] \(last)") }
+                state = .launching("正在启动 M 芯片专用引擎（首次约 8 秒，后续 3 秒）...")
+                let proc = try cli.spawnHeadlessEmulator(config: config, coldBoot: coldBoot) { [weak self] out in
+                    if out.contains("ERROR") || out.contains("FATAL") {
+                        Task { @MainActor in self?.appendLog("[Kernel] \(out.trimmingCharacters(in: .whitespacesAndNewlines))") }
                     }
                 }
                 emulatorProcess = proc
-                proc.terminationHandler = { [weak self] _ in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        if self.phase == .running {
-                            self.phase = .idle
-                            self.activeSerial = nil
-                            self.isDisplayWindowActive = false
-                            self.floatingHUD.hide()
-                            self.stopSleepAssertion()
-                            self.statusNote = "红果剧场已关闭"
-                            self.showMainWindow()
-                        }
-                    }
-                }
-
                 serial = try await cli.waitForEmulatorBoot(timeoutSeconds: 95)
                 appendLog("内核启动完成：\(serial)")
             }
-
             activeSerial = serial
-            await cli.applyGuestPerformanceTweaks(serial: serial, disableGMS: config.disableGMSBloat)
 
+            // 3. Apply clean Pure AOSP 14 UX settings
+            await cli.applyGuestPerformanceTweaks(serial: serial)
+
+            // 4. Ensure official Hongguo Manju APK is installed
             var version = await cli.installedHongguoVersion(serial: serial)
             if version == nil {
                 var apkURL = RuntimeConfig.latestAPKFile
                 if !FileManager.default.fileExists(atPath: apkURL.path) {
-                    phase = .downloadingAPK(0)
-                    statusNote = "正在从官网自动下载红果漫剧官方原版 APK..."
+                    state = .downloadingAPK(0, "首次使用，正在从官网拉取红果漫剧正版...")
                     let release = try await updater.checkLatestOfficialRelease()
                     latestOfficialRelease = release
-                    apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, received, total in
+                    apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, rec, tot in
                         Task { @MainActor in
-                            self?.phase = .downloadingAPK(fraction)
-                            self?.statusNote = String(format: "正在下载官网原版 APK：%.1f / %.1f MB", Double(received) / 1_048_576, Double(total) / 1_048_576)
+                            let mbR = Double(rec) / 1_048_576
+                            let mbT = Double(tot) / 1_048_576
+                            self?.state = .downloadingAPK(fraction, String(format: "正在下载官网红果漫剧：%.1f / %.1f MB", mbR, mbT))
                         }
                     }
                 }
-                phase = .installingAPK
-                statusNote = "正在安装红果漫剧并执行 ARM64 原生指令优化..."
+                state = .launching("正在安装并 ARM64 预编译红果漫剧...")
                 try await cli.installAPK(serial: serial, apkURL: apkURL)
                 await cli.optimizeHongguoAOT(serial: serial, fullSpeed: false)
                 version = await cli.installedHongguoVersion(serial: serial)
             }
-
             installedVersion = version
-            await cli.setOrientation(serial: serial, mode: config.orientation)
+
+            // 5. Launch com.kylin.read straight into foreground
+            state = .launching("正在打开红果漫剧...")
             await cli.launchHongguoApp(serial: serial)
 
-            if config.displayMode == .pureWindow {
-                openOrRestartDisplayWindow(serial: serial)
-            } else {
-                isDisplayWindowActive = true
-                focusEmulatorWindow()
-            }
+            // 6. Connect native VideoToolbox + AVAudioEngine + Control channel inside THIS window!
+            streamSession.stop()
+            try await streamSession.start(
+                cli: cli,
+                serial: serial,
+                maxSize: config.streamQuality.rawValue,
+                maxFPS: config.maxFPS,
+                bitrateMbps: config.videoBitrateMbps,
+                enableAudio: config.enableAudio
+            )
 
-            phase = .running
-            statusNote = "红果漫剧 v\(installedVersion ?? "-") · \(config.refreshRateHz)Hz Metal"
             startSleepAssertion()
-            startResourceMonitor()
-            showHUD()
-            hideMainWindowIfConfigured()
+            appendLog("原生 VideoToolbox 画面与音频通道已连接")
         } catch {
-            phase = .error(error.localizedDescription)
-            statusNote = error.localizedDescription
+            state = .error(error.localizedDescription)
             appendLog("启动失败：\(error.localizedDescription)")
         }
     }
 
-    func restartWithCurrentPerformanceConfig() async {
-        await stopAll()
-        await startHongguo(coldBoot: true)
-    }
-
-    func openOrRestartDisplayWindow(serial: String? = nil) {
-        guard let targetSerial = serial ?? activeSerial else { return }
-        if config.displayMode == .directEmulator {
-            focusEmulatorWindow()
+    func reconnectStream() async {
+        guard let serial = activeSerial else {
+            await launchTheater()
             return
         }
-
-        if let existing = scrcpyProcess, existing.isRunning {
-            existing.terminate()
-        }
-
+        streamSession.stop()
+        state = .launching("正在重连红果画面...")
         do {
-            let proc = try cli.spawnScrcpyWindow(serial: targetSerial, config: config) { [weak self] out in
-                let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.contains("ERROR") || trimmed.contains("WARN") {
-                    Task { @MainActor in self?.appendLog("[Display] \(trimmed)") }
-                }
-            }
-            scrcpyProcess = proc
-            isDisplayWindowActive = true
-            proc.terminationHandler = { [weak self] _ in
-                Task { @MainActor in
-                    self?.isDisplayWindowActive = false
-                    self?.appendLog("悬浮观看窗口已关闭")
-                }
-            }
+            await cli.launchHongguoApp(serial: serial)
+            try await streamSession.start(
+                cli: cli,
+                serial: serial,
+                maxSize: config.streamQuality.rawValue,
+                maxFPS: config.maxFPS,
+                bitrateMbps: config.videoBitrateMbps,
+                enableAudio: config.enableAudio
+            )
         } catch {
-            appendLog("打开悬浮窗口失败：\(error.localizedDescription)")
-            statusNote = "打开悬浮窗口失败：\(error.localizedDescription)"
+            state = .error(error.localizedDescription)
         }
     }
 
-    func focusEmulatorWindow() {
-        for app in NSWorkspace.shared.runningApplications {
-            let name = app.localizedName ?? ""
-            let exe = app.executableURL?.lastPathComponent ?? ""
-            if exe.contains("qemu-system") || name.contains("Emulator") || name.contains("qemu") {
-                app.activate(options: [.activateAllWindows])
-                break
-            }
-        }
-    }
-
-    func stopAll() async {
-        phase = .stopping
-        statusNote = "正在保存快速启动快照并安全关闭..."
-        monitorTask?.cancel()
-        monitorTask = nil
-        floatingHUD.hide()
-        stopSleepAssertion()
-
-        if let scrcpy = scrcpyProcess, scrcpy.isRunning { scrcpy.terminate() }
-        scrcpyProcess = nil
-        isDisplayWindowActive = false
-
-        let serial: String?
-        if let current = activeSerial {
-            serial = current
-        } else {
-            serial = await cli.activeEmulatorSerial()
-        }
-        if let serial {
+    func restartKernelAndStream() async {
+        streamSession.stop()
+        state = .launching("正在应用新设置并重启引擎...")
+        if let serial = activeSerial {
             await cli.gracefulStopEmulator(serial: serial)
             for _ in 0..<25 {
-                let running = await cli.queryEmulatorResourceUsage() != nil
-                if !running { break }
+                if await cli.queryEmulatorResourceUsage() == nil { break }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
-        if let emu = emulatorProcess, emu.isRunning { emu.terminate() }
-        emulatorProcess = nil
         activeSerial = nil
-        cpuPercent = 0
-        ramMB = 0
-        phase = .idle
-        statusNote = "已安全关闭，下次启动秒速恢复"
-        showMainWindow()
+        await launchTheater(coldBoot: true)
     }
 
     func synchronousShutdownForTermination() {
-        floatingHUD.hide()
         stopSleepAssertion()
-        if let scrcpy = scrcpyProcess, scrcpy.isRunning { scrcpy.terminate() }
+        streamSession.stop()
         if let adb = cli.findADB(), let serial = activeSerial {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: adb)
@@ -355,125 +226,91 @@ final class HongguoController: ObservableObject {
         }
     }
 
-    // MARK: - Controls
+    // MARK: - True Native macOS Full Screen & Window Controls
 
-    func toggleOrientation() async {
-        let next: RuntimeConfig.OrientationMode = (config.orientation == .landscape) ? .portrait : .landscape
-        config.orientation = next
-        saveConfig()
-        guard let serial = activeSerial else { return }
-        await cli.setOrientation(serial: serial, mode: next)
-    }
-
-    func setOrientation(_ mode: RuntimeConfig.OrientationMode) async {
-        config.orientation = mode
-        saveConfig()
-        guard let serial = activeSerial else { return }
-        await cli.setOrientation(serial: serial, mode: mode)
+    func toggleNativeFullScreen() {
+        guard let win = mainWindow else { return }
+        if win.level == .floating && !win.styleMask.contains(.fullScreen) {
+            // macOS Spaces full screen requires normal window level
+            win.level = .normal
+        }
+        win.toggleFullScreen(nil)
     }
 
     func toggleAlwaysOnTop() {
         config.alwaysOnTop.toggle()
-        saveConfig()
-        if phase == .running && config.displayMode == .pureWindow && isDisplayWindowActive {
-            openOrRestartDisplayWindow()
+        config.save()
+        if let win = mainWindow, !win.styleMask.contains(.fullScreen) {
+            win.level = config.alwaysOnTop ? .floating : .normal
+        }
+        showToast(config.alwaysOnTop ? "已开启置顶小窗" : "已取消置顶")
+    }
+
+    func nextEpisode() {
+        streamSession.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
+    }
+
+    func previousEpisode() {
+        streamSession.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
+    }
+
+    func togglePlayPause() {
+        streamSession.sendTapCenter()
+    }
+
+    func goBack() {
+        streamSession.sendBack()
+    }
+
+    func toggleRotate() {
+        streamSession.sendRotateDevice()
+    }
+
+    func bringHongguoToFront() {
+        guard let serial = activeSerial else { return }
+        Task { await cli.launchHongguoApp(serial: serial) }
+    }
+
+    func saveConfig() {
+        config.save()
+        try? cli.applyAVDConfig(config: config)
+        if let win = mainWindow, !win.styleMask.contains(.fullScreen) {
+            win.level = config.alwaysOnTop ? .floating : .normal
         }
     }
 
-    func nextEpisode() async {
-        guard let serial = activeSerial else { return }
-        await cli.swipeNextEpisode(serial: serial, resolution: config.resolution)
-    }
+    // MARK: - Official APK Update (Zero Data Loss)
 
-    func previousEpisode() async {
-        guard let serial = activeSerial else { return }
-        await cli.swipePreviousEpisode(serial: serial, resolution: config.resolution)
-    }
-
-    func togglePlayPause() async {
-        guard let serial = activeSerial else { return }
-        await cli.tapPlayPause(serial: serial, resolution: config.resolution)
-    }
-
-    func goBack() async {
-        guard let serial = activeSerial else { return }
-        await cli.sendBackKey(serial: serial)
-    }
-
-    func relaunchHongguoInsideKernel() async {
-        guard let serial = activeSerial else { return }
-        await cli.launchHongguoApp(serial: serial)
-        if config.displayMode == .pureWindow {
-            if !isDisplayWindowActive {
-                openOrRestartDisplayWindow(serial: serial)
-            }
-        } else {
-            focusEmulatorWindow()
-        }
-    }
-
-    // MARK: - Official APK Check & Update
-
-    func checkOfficialAPKUpdate() async {
+    func checkAndUpdateFromOfficialSite() async {
         isCheckingUpdate = true
+        showToast("正在检查红果漫剧官网最新版本...")
         defer { isCheckingUpdate = false }
         do {
             let release = try await updater.checkLatestOfficialRelease()
             latestOfficialRelease = release
             let latest = release.parsedVersion ?? release.filename
-            if let cur = installedVersion {
-                statusNote = (cur == latest) ? "已是官网最新红果漫剧（v\(cur)）" : "发现官网新版 v\(latest)（当前 v\(cur)）"
-            } else {
-                statusNote = "官网最新版本：v\(latest)"
-            }
-            appendLog("官网版本检查：\(latest)")
-        } catch {
-            statusNote = "检查官网更新失败：\(error.localizedDescription)"
-        }
-    }
-
-    func updateFromOfficialSite() async {
-        guard !phase.isBusy else { return }
-        let wasRunning = (phase == .running)
-        do {
-            let release: OfficialAPKRelease
-            if let cached = latestOfficialRelease {
-                release = cached
-            } else {
-                release = try await updater.checkLatestOfficialRelease()
-                latestOfficialRelease = release
+            if let cur = installedVersion, cur == latest {
+                showToast("当前已是官网最新版（v\(cur)）")
+                return
             }
 
-            phase = .downloadingAPK(0)
-            let apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, received, total in
-                Task { @MainActor in
-                    self?.phase = .downloadingAPK(fraction)
-                    self?.statusNote = String(format: "正在下载官网新版：%.1f / %.1f MB", Double(received) / 1_048_576, Double(total) / 1_048_576)
+            showToast("发现官网新版 v\(latest)，正在后台下载...")
+            let apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, _, _ in
+                if Int(fraction * 100) % 25 == 0 {
+                    Task { @MainActor in
+                        self?.showToast(String(format: "正在下载官网新版 v%@（%.0f%%）...", latest, fraction * 100))
+                    }
                 }
             }
-            refreshEnvironment()
-
-            let serial: String?
-            if let current = activeSerial {
-                serial = current
-            } else {
-                serial = await cli.activeEmulatorSerial()
-            }
-            if let serial {
-                try await installLocalAPK(apkURL, serial: serial)
-            } else {
-                phase = .idle
-                statusNote = "官网新版已就绪，点击「进入红果剧场」自动升级"
-            }
+            await installAPKOverlay(apkURL)
         } catch {
-            phase = wasRunning ? .running : .error(error.localizedDescription)
-            statusNote = "更新失败：\(error.localizedDescription)"
+            showToast("检查官网更新失败：\(error.localizedDescription)")
         }
     }
 
     func importAndInstallLocalAPK(_ url: URL) async {
         guard url.pathExtension.lowercased() == "apk" else {
-            statusNote = "请拖入有效的 .apk 安装包"
+            showToast("请拖入有效的 .apk 安装包")
             return
         }
         do {
@@ -482,41 +319,118 @@ final class HongguoController: ObservableObject {
             let dest = RuntimeConfig.latestAPKFile
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: url, to: dest)
-            refreshEnvironment()
-
-            let serial: String?
-            if let current = activeSerial {
-                serial = current
-            } else {
-                serial = await cli.activeEmulatorSerial()
-            }
-            if let serial {
-                try await installLocalAPK(dest, serial: serial)
-            } else {
-                statusNote = "已导入 \(url.lastPathComponent)，启动时自动安装"
-            }
+            await installAPKOverlay(dest)
         } catch {
-            statusNote = "导入失败：\(error.localizedDescription)"
+            showToast("导入失败：\(error.localizedDescription)")
         }
     }
 
-    private func installLocalAPK(_ apkURL: URL, serial: String) async throws {
-        phase = .installingAPK
-        statusNote = "正在无损覆盖安装（保留账号与追剧进度）..."
-        try await cli.installAPK(serial: serial, apkURL: apkURL)
-        statusNote = "正在进行 ARM64 原生指令优化..."
-        await cli.optimizeHongguoAOT(serial: serial, fullSpeed: false)
-        installedVersion = await cli.installedHongguoVersion(serial: serial)
-        await cli.launchHongguoApp(serial: serial)
-        phase = .running
-        statusNote = "已升级至红果漫剧 v\(installedVersion ?? "最新版")"
+    private func installAPKOverlay(_ apkURL: URL) async {
+        guard let serial = activeSerial else {
+            showToast("已缓存 APK，启动后自动安装")
+            return
+        }
+        showToast("正在无损覆盖安装（保留账号与追剧进度）...")
+        do {
+            try await cli.installAPK(serial: serial, apkURL: apkURL)
+            await cli.optimizeHongguoAOT(serial: serial, fullSpeed: false)
+            installedVersion = await cli.installedHongguoVersion(serial: serial)
+            await cli.launchHongguoApp(serial: serial)
+            showToast("红果漫剧已升级至 v\(installedVersion ?? "最新版")")
+        } catch {
+            showToast("升级失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Stream Callbacks (Auto Native macOS Full Screen on Landscape!)
+
+    private func wireStreamCallbacks() {
+        streamSession.onFirstFrameRendered = { [weak self] in
+            Task { @MainActor in
+                self?.state = .streaming
+            }
+        }
+
+        streamSession.onVideoSizeChanged = { [weak self] newSize in
+            Task { @MainActor in
+                self?.handleVideoSizeChange(newSize)
+            }
+        }
+
+        streamSession.onDisconnected = { [weak self] reason in
+            Task { @MainActor in
+                guard let self else { return }
+                if case .streaming = self.state {
+                    self.appendLog("视频流断开：\(reason ?? "正常断开")，正在自动重连...")
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    await self.reconnectStream()
+                }
+            }
+        }
+
+        streamSession.onLog = { [weak self] msg in
+            Task { @MainActor in
+                self?.appendLog(msg)
+            }
+        }
+    }
+
+    private func handleVideoSizeChange(_ newSize: CGSize) {
+        let wasLandscape = isLandscapeVideo
+        let nowLandscape = newSize.width > newSize.height
+        videoSize = newSize
+        isLandscapeVideo = nowLandscape
+
+        guard config.autoFullScreenOnLandscape, let win = mainWindow else { return }
+
+        if !wasLandscape && nowLandscape {
+            // Hongguo switched to horizontal fullscreen drama -> automatically enter REAL macOS Full Screen Space!
+            wasFullScreenBeforeLandscape = win.styleMask.contains(.fullScreen)
+            if !wasFullScreenBeforeLandscape {
+                if win.level == .floating { win.level = .normal }
+                win.toggleFullScreen(nil)
+            }
+        } else if wasLandscape && !nowLandscape {
+            // Exited horizontal drama -> smoothly exit macOS Full Screen back to sleek portrait window!
+            if !wasFullScreenBeforeLandscape && win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+                if config.alwaysOnTop {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                        if let self, self.config.alwaysOnTop, let w = self.mainWindow, !w.styleMask.contains(.fullScreen) {
+                            w.level = .floating
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        appendLog(message)
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled {
+                self?.toastMessage = nil
+            }
+        }
+    }
+
+    func appendLog(_ message: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        logs.append("[\(f.string(from: Date()))] \(message)")
+        if logs.count > 200 { logs.removeFirst(logs.count - 200) }
     }
 
     private func startSleepAssertion() {
         guard sleepActivity == nil else { return }
         sleepActivity = ProcessInfo.processInfo.beginActivity(
             options: [.idleDisplaySleepDisabled, .userInitiated],
-            reason: "正在观看红果漫剧"
+            reason: "正在使用红果漫剧观剧"
         )
     }
 
@@ -524,20 +438,6 @@ final class HongguoController: ObservableObject {
         if let token = sleepActivity {
             ProcessInfo.processInfo.endActivity(token)
             sleepActivity = nil
-        }
-    }
-
-    private func startResourceMonitor() {
-        monitorTask?.cancel()
-        monitorTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                if let usage = await self.cli.queryEmulatorResourceUsage() {
-                    self.cpuPercent = usage.cpuPercent
-                    self.ramMB = usage.ramMB
-                }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-            }
         }
     }
 }

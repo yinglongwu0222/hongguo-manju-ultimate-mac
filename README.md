@@ -1,50 +1,39 @@
-# 红果漫剧 macOS 专用客户端（Apple Silicon 开源版）
+# 红果漫剧 macOS 原生专版（Apple Silicon 开源版 v1.0）
 
-专为 Apple Silicon（M1 / M2 / M3 / M4）Mac 打造的**红果漫剧（`com.kylin.read`）原生桌面专用客户端**。
+专为 Apple Silicon（M1 / M2 / M3 / M4）Mac 打造的**单一原生窗口「红果漫剧（`com.kylin.read`）」桌面客户端**。
 
-核心设计：**官方原版安卓 APK 做内核 × Apple Silicon 120Hz Metal ASG 零拷贝直出 × macOS 磨砂玻璃悬浮控剧条**。不改包、不重签名、不逆向任何接口，更新维护极轻。
+彻底告别“点完启动器再弹模拟器窗口”的割裂感：
+- **一键直达**：双击 `/Applications/红果漫剧.app` → 自动唤醒静默后台内核 → 在**同一个原生 macOS 窗口**里直接进入红果漫剧；
+- **真正 macOS 原生全屏**：点击剧内「全屏观看」自动切入 **macOS 原生独立全屏空间**（铺满整块 Mac 屏幕），退出横屏自动回到竖屏小窗；也支持左上角绿灯 / `⌃⌘F` / `⌘回车` 随时原生全屏；
+- **原生 M 芯片硬件渲染与音频**：纯 Swift 实现 **VideoToolbox 硬解 → `AVSampleBufferDisplayLayer`** 与 **`AVAudioEngine` 立体声输出**，零第三方 Swift 依赖，打包仅 1.1 MB；
+- **MacBook 触控板原生手感**：双指上下轻滑 1:1 跟手切集，支持 `↑`/`↓` 切集、`Space` 暂停、`Esc`/右键返回、`⌘T` 置顶小窗、`⌘V` 秒贴验证码/搜索词。
 
-## 核心特性（v0.2 极致丝滑版）
-
-- **Apple Silicon 深度性能与稳定压榨**：
-  - **纯净 AOSP Android 14 ARM64 内核**（`system-images;android-34;default;arm64-v8a`）：原生支持 macOS Metal GLES 3.0 加速，彻底消除 Google Play Services 弹窗与后台寄生占用；
-  - **零软编码直出**：默认由 M 芯片 Metal GPU 直接合成输出，彻底消除投屏软编码卡顿；
-  - **无打孔全面屏**：纯平 720×1600 无边框/无挖孔显示 + 现代全面屏手势条；
-  - **ARM64 原生 AOT 预编译** + **6GB 零 Swap 内存配额**。
-- **macOS 剧场式极简界面 + 悬浮玻璃控制条**：
-  - 进入剧场后主控台自动退隐，桌面上仅保留**红果画面 + 不抢焦点的 macOS 磨砂玻璃悬浮控制条**；
-  - 全部技术依赖与日志收纳于设置抽屉，日常零打扰。
-- **为刷漫剧定制的快捷键与菜单栏控制**：
-  - `⌘⇧L`：进入 / 切回红果剧场
-  - `⌘↑` / `⌘↓`：上一集 / 下一集
-  - `⌘P`：暂停 / 播放
-  - `⌘[`：返回上一页
-  - `⌘R`：切换竖屏 / 横屏
-  - `⌘T`：切换悬浮小窗置顶（小窗模式下）
-  - `⌘U`：检查官网红果漫剧最新版本
-- **极简更新与零数据丢失**：
-  - 支持直接检测官网（`yuyuedushu.com`）最新官方原版 APK 并一键 `adb install -r` 无损覆盖升级；
-  - 支持将本地 `.apk` 直接拖进窗口安装；
-  - 客户端本体（`红果漫剧.app`）与 SDK、AVD 数据、APK 缓存完全分离。
-
-## 快速构建与运行
-
-系统要求：Apple Silicon Mac（M1 及以上）、macOS 14+、Xcode / Swift 6、Homebrew。
+## 快速构建与安装
 
 ```bash
-# 编译并安装到系统 /Applications/红果漫剧.app
+# 编译并直接安装到系统 /Applications/红果漫剧.app
 make install
 
-# 启动应用
+# 启动（或在启动台 / Spotlight 搜索「红果漫剧」）
 open /Applications/红果漫剧.app
 
-# 可选：打包为 DMG 用于 GitHub Release 分发
+# 可选：打包 DMG 用于 GitHub Release 分发
 make dmg
 ```
 
-## 合规与开源声明
+## 架构概览（极简模块化，便于 AI 长期维护）
 
-- 本项目以 **MIT License** 开源，**不包含、不分发**任何红果漫剧 APK 文件或 Google 闭源 SDK / 系统镜像。
-- 仅提供本地运行环境编排与官方渠道安装引导，不绕过任何身份验证、DRM 或安全机制。
+| 模块 | 文件 | 职责 |
+| :--- | :--- | :--- |
+| 单一剧场窗口 | `Sources/HongguoManjuMac/UI/TheaterWindowView.swift` | 自动启动过渡动画、自动隐藏顶栏、自动触发 macOS 原生全屏、拖拽 APK 升级 |
+| 原生渲染与手势画布 | `Sources/HongguoManjuMac/UI/VideoCanvasView.swift` | `AVSampleBufferDisplayLayer` 画布、触控板双指 1:1 跟手滑动、键盘快捷键与剪贴板粘贴 |
+| 纯 Swift 音视频与控制协议 | `Sources/HongguoManjuMac/Stream/ScrcpyNativeSession.swift` | `scrcpy-server` 5.1 二进制流直连、VideoToolbox H.264 硬解、48kHz PCM 音频、毫秒级触控通道 |
+| 底层命令行唯一适配层 | `Sources/HongguoManjuMac/Core/AndroidCLIAdapter.swift` | 隔离全部 `emulator` / `adb` / `avdmanager` 调用（纯净 AOSP 14，零 Google 弹窗） |
+| 官网 APK 检测升级 | `Sources/HongguoManjuMac/Core/APKUpdater.swift` | 从 `yuyuedushu.com` 官方分发源检查/下载原版 APK 并 `adb install -r` 无损覆盖升级 |
 
-详见 AI 长期维护指南：[MAINTENANCE.md](./MAINTENANCE.md)。
+## 合规声明
+
+- MIT 协议开源，仓库**不包含、不分发**任何红果漫剧 APK 或 Google 闭源镜像。
+- 仅编排本地官方运行环境，不改包、不重签名、不逆向任何私有接口或加密协议。
+
+详见 AI 维护指南：[MAINTENANCE.md](./MAINTENANCE.md)。

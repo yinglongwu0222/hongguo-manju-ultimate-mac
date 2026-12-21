@@ -1,7 +1,6 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端.
-/// Tuned specifically for Apple Silicon (M1/M2/M3/M4) maximum smoothness.
+/// Centralized configuration for 红果漫剧 macOS 专用客户端 v1.0 (Single-Window Native Mac Edition).
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -13,34 +12,12 @@ struct RuntimeConfig: Codable, Equatable {
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    enum DisplayMode: String, Codable, CaseIterable, Identifiable {
-        case directEmulator = "emulator"  // Direct M-chip Metal GPU output (zero encode lag, recommended!)
-        case pureWindow = "pure"          // Headless kernel + lightweight scrcpy Metal window (supports always-on-top/borderless)
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .directEmulator: return "M 芯片 Metal 零延迟直出（极速推荐）"
-            case .pureWindow: return "极简置顶小窗模式（scrcpy 轻量桥接）"
-            }
-        }
-
-        var subtitle: String {
-            switch self {
-            case .directEmulator: return "绕过一切视频软编码压缩，由 Apple Silicon GPU 直接合成画面，最高支持 120Hz ProMotion"
-            case .pureWindow: return "支持无边框、摸鱼置顶小窗；已自动降分辨率至 1080 长边以大幅减轻编码开销"
-            }
-        }
-    }
-
     enum OrientationMode: String, Codable, CaseIterable, Identifiable {
         case portrait = "portrait"
         case landscape = "landscape"
         case auto = "auto"
 
         var id: String { rawValue }
-
         var title: String {
             switch self {
             case .portrait: return "竖屏"
@@ -55,28 +32,35 @@ struct RuntimeConfig: Codable, Equatable {
         case fhd = "1080x2400"
 
         var id: String { rawValue }
-
         var width: Int { self == .fhd ? 1080 : 720 }
         var height: Int { self == .fhd ? 2400 : 1600 }
         var density: Int { self == .fhd ? 420 : 320 }
-        var title: String { self == .hd ? "720×1600 极速丝滑（Retina 窗口推荐）" : "1080×2400 超清高像素" }
+        var title: String { self == .hd ? "720×1600（极速丝滑推荐）" : "1080×2400（超高像素）" }
     }
 
-    var displayMode: DisplayMode = .directEmulator
-    var orientation: OrientationMode = .portrait
+    enum StreamQuality: Int, Codable, CaseIterable, Identifiable {
+        case balanced = 1280
+        case crisp = 1600
+
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .balanced: return "高清丝滑（1280 长边，推荐）"
+            case .crisp: return "原生锐利（1600 长边）"
+            }
+        }
+    }
+
     var resolution: ResolutionPreset = .hd
-    var refreshRateHz: Int = 60
-    var alwaysOnTop: Bool = false
-    var borderlessWindow: Bool = false
+    var streamQuality: StreamQuality = .balanced
     var maxFPS: Int = 60
-    var videoBitrateMbps: Int = 8
+    var videoBitrateMbps: Int = 10
     var enableAudio: Bool = true
-    var cpuCores: Int = 4
+    var cpuCores: Int = 6
     var ramMB: Int = 6144
     var gpuMode: String = "host"
-    var disableGMSBloat: Bool = false
-    var showFloatingHUD: Bool = true
-    var autoHideMainWindowWhenRunning: Bool = true
+    var alwaysOnTop: Bool = false
+    var autoFullScreenOnLandscape: Bool = true
 
     static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -92,7 +76,7 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     static var configFileURL: URL {
-        appSupportDirectory.appendingPathComponent("config.json")
+        appSupportDirectory.appendingPathComponent("config_v1.json")
     }
 
     static var defaultSDKRoot: URL {
