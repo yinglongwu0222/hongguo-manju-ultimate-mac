@@ -386,7 +386,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "hw.camera.front": "none",
             "hw.sensors.orientation": "yes",
             "disk.dataPartition.size": "8192M",
-            "fastboot.forceFastBoot": "yes",
+            "fastboot.forceFastBoot": "no",
             "PlayStore.enabled": "false"
         ]
 
@@ -446,15 +446,14 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-window",
             "-no-boot-anim",
+            "-no-snapshot",
             "-gpu", config.gpuMode,
             "-cores", "\(config.cpuCores)",
             "-memory", "\(config.ramMB)",
             "-netdelay", "none",
             "-netspeed", "full"
         ]
-        if coldBoot {
-            args.append("-no-snapshot-load")
-        }
+        _ = coldBoot
         proc.arguments = args
         proc.environment = buildEnvironment()
 
