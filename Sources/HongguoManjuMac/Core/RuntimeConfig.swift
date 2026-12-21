@@ -7,8 +7,8 @@ struct RuntimeConfig: Codable, Equatable {
     static let appBundleID = "dev.hongguomanju.mac"
     static let androidPackageName = "com.kylin.read"
     static let defaultAVDName = "HongguoManju_ARM64"
-    static let defaultSystemImage = "system-images;android-34;google_apis;arm64-v8a"
-    static let defaultDeviceProfile = "pixel_7"
+    static let defaultSystemImage = "system-images;android-35;default;arm64-v8a"
+    static let defaultDeviceProfile = "medium_phone"
 
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
@@ -65,7 +65,7 @@ struct RuntimeConfig: Codable, Equatable {
     var displayMode: DisplayMode = .directEmulator
     var orientation: OrientationMode = .portrait
     var resolution: ResolutionPreset = .hd
-    var refreshRateHz: Int = 120
+    var refreshRateHz: Int = 60
     var alwaysOnTop: Bool = false
     var borderlessWindow: Bool = false
     var maxFPS: Int = 60
@@ -74,7 +74,7 @@ struct RuntimeConfig: Codable, Equatable {
     var cpuCores: Int = 4
     var ramMB: Int = 6144
     var gpuMode: String = "host"
-    var disableGMSBloat: Bool = true
+    var disableGMSBloat: Bool = false
     var showFloatingHUD: Bool = true
     var autoHideMainWindowWhenRunning: Bool = true
 

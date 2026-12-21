@@ -40,7 +40,7 @@ struct EnvironmentStatus: Equatable, Sendable {
         if sdkManagerPath == nil && androidCLIPath == nil { missing.append("Android Command-line Tools") }
         if adbPath == nil { missing.append("Android Platform-Tools (adb)") }
         if emulatorPath == nil { missing.append("Android Emulator") }
-        if !hasARM64Image { missing.append("ARM64 Android 14 系统镜像") }
+        if !hasARM64Image { missing.append("Pure AOSP Android 15 ARM64 镜像") }
         if !hasAVD { missing.append("红果专用虚拟设备 (\(RuntimeConfig.defaultAVDName))") }
         if scrcpyPath == nil { missing.append("scrcpy 悬浮窗组件") }
         return missing
@@ -133,7 +133,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         status.androidCLIPath = findAndroidCLI()
         status.scrcpyPath = findScrcpy()
 
-        let imageDir = sdkRoot.appendingPathComponent("system-images/android-34/google_apis/arm64-v8a/system.img")
+        let imageDir = sdkRoot.appendingPathComponent("system-images/android-35/default/arm64-v8a/system.img")
         status.hasARM64Image = fm.fileExists(atPath: imageDir.path)
 
         let avdConfig = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
@@ -355,10 +355,11 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
     }
 
-    /// Applies Apple Silicon high-performance tuning:
-    /// - 6 performance cores & 6GB RAM (zero zRAM swap thrashing)
-    /// - ASG zero-copy shared-memory GPU transport (`hw.gltransport = asg`)
-    /// - 120Hz ProMotion VSync (`hw.lcd.vsync = 120`)
+    /// Applies clean, rock-solid Apple Silicon tuning on Pure AOSP Android 15:
+    /// - Zero Google Play Services bloat / zero popups
+    /// - Clean flat edge-to-edge screen (no camera punch-hole cutout or Pixel bezel)
+    /// - 4 performance cores + 6GB RAM (zero zRAM swap thrashing)
+    /// - Stable host Metal GPU acceleration (avoids experimental asg/Vulkan deadlocks)
     func applyAVDConfig(config: RuntimeConfig) throws {
         let avdConfigURL = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
         guard fm.fileExists(atPath: avdConfigURL.path) else { return }
@@ -370,12 +371,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "vm.heapSize": "768",
             "hw.gpu.enabled": "yes",
             "hw.gpu.mode": config.gpuMode,
-            "hw.gltransport": "asg",
-            "hw.gltransport.asg.writeBufferSize": "4194304",
             "hw.lcd.width": "\(config.resolution.width)",
             "hw.lcd.height": "\(config.resolution.height)",
             "hw.lcd.density": "\(config.resolution.density)",
             "hw.lcd.vsync": "\(config.refreshRateHz)",
+            "skin.name": "\(config.resolution.width)x\(config.resolution.height)",
+            "skin.path": "_no_skin",
+            "skin.dynamic": "yes",
             "showDeviceFrame": "no",
             "hw.keyboard": "yes",
             "hw.audioInput": "no",
@@ -390,10 +392,12 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         var seen = Set<String>()
         var outputLines: [String] = []
+        let keysToStrip: Set<String> = ["hw.gltransport", "hw.gltransport.asg.writeBufferSize"]
         for line in existing.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let eq = line.firstIndex(of: "=") {
                 let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+                if keysToStrip.contains(key) { continue }
                 if let val = overrides[key] {
                     outputLines.append("\(key)=\(val)")
                     seen.insert(key)
@@ -434,7 +438,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-boot-anim",
             "-gpu", config.gpuMode,
-            "-feature", "-GLPipeChecksum,Vulkan,GLDirectMem,HostComposition,RefCountPipe",
             "-netdelay", "none",
             "-netspeed", "full"
         ]
@@ -528,19 +531,12 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
     func applyGuestPerformanceTweaks(serial: String, disableGMS: Bool) async {
         guard let adb = findADB() else { return }
-        var script = """
+        let script = """
         settings put secure immersive_mode_confirmations confirmed
         settings put global window_animation_scale 0.5
         settings put global transition_animation_scale 0.5
         settings put global animator_duration_scale 0.75
         """
-        if disableGMS {
-            script += """
-            
-            pm disable-user --user 0 com.google.android.gms >/dev/null 2>&1 || true
-            pm disable-user --user 0 com.google.android.gsf >/dev/null 2>&1 || true
-            """
-        }
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
     }
 

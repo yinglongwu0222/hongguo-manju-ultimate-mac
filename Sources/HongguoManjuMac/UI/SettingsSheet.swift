@@ -57,9 +57,8 @@ struct SettingsSheet: View {
                     .foregroundStyle(.secondary)
 
                 Picker("刷新率 (VSync)", selection: $controller.config.refreshRateHz) {
-                    Text("120 Hz ProMotion（推荐）").tag(120)
-                    Text("90 Hz 均衡").tag(90)
-                    Text("60 Hz 标准省电").tag(60)
+                    Text("60 Hz 稳帧丝滑（推荐）").tag(60)
+                    Text("90 Hz 尝试高刷").tag(90)
                 }
 
                 Picker("虚拟画布分辨率", selection: $controller.config.resolution) {
@@ -78,7 +77,9 @@ struct SettingsSheet: View {
                     Text("6 GB（零 Swap 抖动推荐）").tag(6144)
                     Text("4 GB（轻量）").tag(4096)
                 }
-                Toggle("禁用后台 Google Play Services（大幅降低 CPU/发热）", isOn: $controller.config.disableGMSBloat)
+                Text("内核已切换至纯净 AOSP Android 15（零 Google 服务、零弹窗、无打孔边框）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("macOS 原生交互") {
@@ -126,7 +127,7 @@ struct SettingsSheet: View {
                 envLine("Apple Silicon ARM64", ok: controller.envStatus.isAppleSilicon)
                 envLine("OpenJDK 17", ok: controller.envStatus.javaHome != nil)
                 envLine("Google ARM64 Emulator & ADB", ok: controller.envStatus.emulatorPath != nil && controller.envStatus.adbPath != nil)
-                envLine("Android 14 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
+                envLine("Pure AOSP Android 15 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
                 envLine("红果专用虚拟设备", ok: controller.envStatus.hasAVD)
                 envLine("scrcpy 悬浮窗组件", ok: controller.envStatus.scrcpyPath != nil)
 

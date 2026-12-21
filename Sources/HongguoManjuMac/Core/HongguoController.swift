@@ -17,7 +17,7 @@ enum EnginePhase: Equatable {
         switch self {
         case .idle: return "准备就绪"
         case .bootstrapping: return "正在自动配置 Apple Silicon 运行环境..."
-        case .bootingKernel: return "正在启动 120Hz Metal 内核..."
+        case .bootingKernel: return "正在启动 Pure AOSP 15 Metal 内核..."
         case .downloadingAPK(let p): return String(format: "正在从官网拉取红果漫剧（%.0f%%）...", p * 100)
         case .installingAPK: return "正在安装并预编译 ARM64 原生指令..."
         case .running: return "剧场放映中"
