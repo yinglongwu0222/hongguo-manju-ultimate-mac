@@ -40,7 +40,7 @@ struct EnvironmentStatus: Equatable, Sendable {
         if sdkManagerPath == nil && androidCLIPath == nil { missing.append("Android Command-line Tools") }
         if adbPath == nil { missing.append("Android Platform-Tools (adb)") }
         if emulatorPath == nil { missing.append("Android Emulator") }
-        if !hasARM64Image { missing.append("Pure AOSP Android 15 ARM64 镜像") }
+        if !hasARM64Image { missing.append("Pure AOSP Android 14 ARM64 镜像") }
         if !hasAVD { missing.append("红果专用虚拟设备 (\(RuntimeConfig.defaultAVDName))") }
         if scrcpyPath == nil { missing.append("scrcpy 悬浮窗组件") }
         return missing
@@ -133,7 +133,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         status.androidCLIPath = findAndroidCLI()
         status.scrcpyPath = findScrcpy()
 
-        let imageDir = sdkRoot.appendingPathComponent("system-images/android-35/default/arm64-v8a/system.img")
+        let imageDir = sdkRoot.appendingPathComponent("system-images/android-34/default/arm64-v8a/system.img")
         status.hasARM64Image = fm.fileExists(atPath: imageDir.path)
 
         let avdConfig = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
@@ -536,6 +536,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         settings put global window_animation_scale 0.5
         settings put global transition_animation_scale 0.5
         settings put global animator_duration_scale 0.75
+        cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
         """
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
     }

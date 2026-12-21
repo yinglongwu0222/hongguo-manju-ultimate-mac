@@ -77,7 +77,7 @@ struct SettingsSheet: View {
                     Text("6 GB（零 Swap 抖动推荐）").tag(6144)
                     Text("4 GB（轻量）").tag(4096)
                 }
-                Text("内核已切换至纯净 AOSP Android 15（零 Google 服务、零弹窗、无打孔边框）")
+                Text("内核已切换至纯净 AOSP Android 14（原生 GLES 3.0 Metal、零 Google 弹窗、无打孔边框）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -127,7 +127,7 @@ struct SettingsSheet: View {
                 envLine("Apple Silicon ARM64", ok: controller.envStatus.isAppleSilicon)
                 envLine("OpenJDK 17", ok: controller.envStatus.javaHome != nil)
                 envLine("Google ARM64 Emulator & ADB", ok: controller.envStatus.emulatorPath != nil && controller.envStatus.adbPath != nil)
-                envLine("Pure AOSP Android 15 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
+                envLine("Pure AOSP Android 14 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
                 envLine("红果专用虚拟设备", ok: controller.envStatus.hasAVD)
                 envLine("scrcpy 悬浮窗组件", ok: controller.envStatus.scrcpyPath != nil)
 

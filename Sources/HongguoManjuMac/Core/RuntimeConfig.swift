@@ -7,7 +7,7 @@ struct RuntimeConfig: Codable, Equatable {
     static let appBundleID = "dev.hongguomanju.mac"
     static let androidPackageName = "com.kylin.read"
     static let defaultAVDName = "HongguoManju_ARM64"
-    static let defaultSystemImage = "system-images;android-35;default;arm64-v8a"
+    static let defaultSystemImage = "system-images;android-34;default;arm64-v8a"
     static let defaultDeviceProfile = "medium_phone"
 
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
