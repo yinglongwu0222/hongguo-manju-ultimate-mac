@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Direct Apple Silicon Metal (`MTKView`) canvas rendering 100% UNCOMPRESSED `RGBA8888` frames
 /// straight from shared memory (`mmap`) with ZERO H.264 blur, GPU rotation, and smart 16:9 full-screen pillar cropping!
-final class MetalFrameRenderer: NSObject, MTKViewDelegate {
+final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
@@ -17,7 +17,11 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     private var texHeight: Int = 0
 
     /// Android display rotation reported by SurfaceFlinger (`0`, `1` = 90° CCW, `2` = 180°, `3` = 270° CCW)
-    var androidRotation: Int = 0
+    private var _androidRotation: Int = 0
+    var androidRotation: Int {
+        get { textureLock.withLock { _androidRotation } }
+        set { textureLock.withLock { _androidRotation = newValue } }
+    }
     /// Whether the view is currently in macOS Full Screen with 16:10 full-bleed fill enabled
     var fillEntireScreen: Bool = false
     /// When landscape on an 18:9 canvas (2160×1080), crops the empty 120px left/right margins to exact 16:9 (1920×1080)!
@@ -88,16 +92,16 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
                 mix(u.uvMinY, u.uvMaxY, baseUV[vid].y)
             );
 
-            // Map logical upright UV back into raw physical panel texture UV
+            // Map logical upright UV back into raw physical panel texture UV (verified against live MMAP RGBA8888)
             float2 texUV = logicalUV;
             if (u.rotationMode == 1) {
-                // Android ROTATION_90: display is rotated 90° CCW inside portrait panel
-                texUV = float2(logicalUV.y, 1.0 - logicalUV.x);
+                // Android ROTATION_90: logical upright (0,0)=top-left lives at raw panel (1,0)=top-right
+                texUV = float2(1.0 - logicalUV.y, logicalUV.x);
             } else if (u.rotationMode == 2) {
                 texUV = float2(1.0 - logicalUV.x, 1.0 - logicalUV.y);
             } else if (u.rotationMode == 3) {
-                // Android ROTATION_270
-                texUV = float2(1.0 - logicalUV.y, logicalUV.x);
+                // Android ROTATION_270: logical upright (0,0)=top-left lives at raw panel (0,1)=bottom-left
+                texUV = float2(logicalUV.y, 1.0 - logicalUV.x);
             }
             out.uv = texUV;
             return out;
@@ -168,8 +172,10 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Computes exact logical display dimensions & UV crop window so BOTH rendering and touch mapping stay 100% aligned!
+    /// Computes exact logical display dimensions & UV crop window so BOTH rendering and hardware touch stay 100% aligned!
     func activeDisplayGeometry(viewBounds: CGRect) -> (
+        rawWidth: Int,
+        rawHeight: Int,
         logicalWidth: Int,
         logicalHeight: Int,
         uvMinX: CGFloat,
@@ -243,7 +249,36 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        return (logicalW, logicalH, uvMinX, uvMaxX, uvMinY, uvMaxY, drawRect, rotMode)
+        return (rawW, rawH, logicalW, logicalH, uvMinX, uvMaxX, uvMinY, uvMaxY, drawRect, rotMode)
+    }
+
+    /// Maps normalized logical upright coordinates `(u, v) in [0,1]` to physical unrotated panel pixels `(px, py)`
+    /// using the EXACT SAME inverse transform as `hg_vertex`!
+    func panelPoint(fromLogicalU u: CGFloat, v: CGFloat) -> (x: Int, y: Int) {
+        let (rawW, rawH, rot) = textureLock.withLock { (max(texWidth, 1080), max(texHeight, 2160), _androidRotation) }
+
+        let cu = max(0, min(1, u))
+        let cv = max(0, min(1, v))
+        let texU: CGFloat
+        let texV: CGFloat
+        switch (rawW < rawH ? rot : 0) {
+        case 1:
+            texU = 1.0 - cv
+            texV = cu
+        case 2:
+            texU = 1.0 - cu
+            texV = 1.0 - cv
+        case 3:
+            texU = cv
+            texV = 1.0 - cu
+        default:
+            texU = cu
+            texV = cv
+        }
+        return (
+            x: max(0, min(rawW - 1, Int(texU * CGFloat(rawW)))),
+            y: max(0, min(rawH - 1, Int(texV * CGFloat(rawH))))
+        )
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -290,6 +325,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
 
 struct MetalVideoCanvasView: NSViewRepresentable {
     let renderer: MetalFrameRenderer
+    let videoClient: MetalMmapVideoClient
     let controlClient: ScrcpyAudioControlClient
     let androidRotation: Int
     let fillMode: Bool
@@ -317,6 +353,7 @@ struct MetalVideoCanvasView: NSViewRepresentable {
         renderer.fillEntireScreen = fillMode
         renderer.autoCropLandscapeTo169 = autoCropLandscape
         view.frameRenderer = renderer
+        view.videoClient = videoClient
         view.controlClient = controlClient
         view.onSmartBack = onSmartBack
         view.onToggleFullScreen = onToggleFullScreen
@@ -328,6 +365,7 @@ struct MetalVideoCanvasView: NSViewRepresentable {
 
 final class InteractiveMetalView: MTKView {
     weak var frameRenderer: MetalFrameRenderer?
+    weak var videoClient: MetalMmapVideoClient?
     weak var controlClient: ScrcpyAudioControlClient?
     var onSmartBack: (() -> Void)?
     var onToggleFullScreen: (() -> Void)?
@@ -337,8 +375,8 @@ final class InteractiveMetalView: MTKView {
 
     private var isMouseDragging = false
     private var isTrackpadSwiping = false
-    private var trackpadX: CGFloat = 0
-    private var trackpadY: CGFloat = 0
+    private var trackpadU: CGFloat = 0.5
+    private var trackpadV: CGFloat = 0.5
     private var lastWheelSwipeTime: TimeInterval = 0
     private var trackingArea: NSTrackingArea?
 
@@ -366,8 +404,8 @@ final class InteractiveMetalView: MTKView {
         onPointerActivity?()
     }
 
-    /// Maps window coordinates through the EXACT same Metal geometry & UV crop used to draw the frame!
-    private func androidPoint(from windowPoint: NSPoint) -> (x: Int, y: Int)? {
+    /// Maps window coordinates to logical upright `(u, v)` in `[0,1]` using the EXACT same Metal geometry & UV crop!
+    private func logicalUV(from windowPoint: NSPoint) -> (u: CGFloat, v: CGFloat)? {
         guard let renderer = frameRenderer else { return nil }
         let local = convert(windowPoint, from: nil)
         let geom = renderer.activeDisplayGeometry(viewBounds: bounds)
@@ -379,31 +417,62 @@ final class InteractiveMetalView: MTKView {
 
         let u = geom.uvMinX + max(0, min(1, normX)) * (geom.uvMaxX - geom.uvMinX)
         let v = geom.uvMinY + max(0, min(1, normY)) * (geom.uvMaxY - geom.uvMinY)
+        return (u, v)
+    }
 
-        controlClient?.updateLogicalScreenSize(width: geom.logicalWidth, height: geom.logicalHeight)
-        let ax = Int(u * CGFloat(geom.logicalWidth))
-        let ay = Int(v * CGFloat(geom.logicalHeight))
-        return (ax, ay)
+    private func panelPoint(from windowPoint: NSPoint) -> (x: Int, y: Int)? {
+        guard let renderer = frameRenderer, let uv = logicalUV(from: windowPoint) else { return nil }
+        return renderer.panelPoint(fromLogicalU: uv.u, v: uv.v)
+    }
+
+    func sendHardwareSwipe(fromV: CGFloat, toV: CGFloat, durationMs: Int = 125) {
+        guard let renderer = frameRenderer, let videoClient else { return }
+        let steps = 9
+        DispatchQueue.global(qos: .userInteractive).async {
+            let start = renderer.panelPoint(fromLogicalU: 0.5, v: fromV)
+            videoClient.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
+            let stepUs = UInt32((durationMs * 1000) / steps)
+            for s in 1...steps {
+                usleep(stepUs)
+                let t = CGFloat(s) / CGFloat(steps)
+                let eased = 1.0 - (1.0 - t) * (1.0 - t)
+                let v = fromV + (toV - fromV) * eased
+                let pt = renderer.panelPoint(fromLogicalU: 0.5, v: v)
+                videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
+            }
+            let end = renderer.panelPoint(fromLogicalU: 0.5, v: toV)
+            videoClient.sendPanelTouch(x: end.x, y: end.y, pressure: 0, identifier: 2)
+        }
+    }
+
+    func sendHardwareTapCenter() {
+        guard let renderer = frameRenderer, let videoClient else { return }
+        DispatchQueue.global(qos: .userInteractive).async {
+            let pt = renderer.panelPoint(fromLogicalU: 0.5, v: 0.5)
+            videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
+            usleep(30_000)
+            videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 2)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         onPointerActivity?()
-        guard let pt = androidPoint(from: event.locationInWindow) else { return }
+        guard let pt = panelPoint(from: event.locationInWindow) else { return }
         isMouseDragging = true
-        controlClient?.sendTouch(action: 0, x: pt.x, y: pt.y, pointerId: -2)
+        videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isMouseDragging, let pt = androidPoint(from: event.locationInWindow) else { return }
-        controlClient?.sendTouch(action: 2, x: pt.x, y: pt.y, pointerId: -2)
+        guard isMouseDragging, let pt = panelPoint(from: event.locationInWindow) else { return }
+        videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
     }
 
     override func mouseUp(with event: NSEvent) {
         guard isMouseDragging else { return }
         isMouseDragging = false
-        if let pt = androidPoint(from: event.locationInWindow) {
-            controlClient?.sendTouch(action: 1, x: pt.x, y: pt.y, pointerId: -2)
+        if let pt = panelPoint(from: event.locationInWindow) {
+            videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 0)
         }
     }
 
@@ -412,37 +481,41 @@ final class InteractiveMetalView: MTKView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let controlClient else { return }
+        guard let renderer = frameRenderer, let videoClient else { return }
         if !event.momentumPhase.isEmpty { return }
 
         if event.hasPreciseScrollingDeltas {
-            let screen = controlClient.currentLogicalSize()
-            let scaleY: CGFloat = 3.2
-            let scaleX: CGFloat = 2.6
+            let geom = renderer.activeDisplayGeometry(viewBounds: bounds)
+            let du = (event.scrollingDeltaX * 2.6) / CGFloat(max(geom.logicalWidth, 1))
+            let dv = (event.scrollingDeltaY * 3.2) / CGFloat(max(geom.logicalHeight, 1))
 
             switch event.phase {
             case .began:
-                let startPt = androidPoint(from: event.locationInWindow) ?? (screen.width / 2, screen.height / 2)
-                trackpadX = CGFloat(startPt.x)
-                trackpadY = CGFloat(startPt.y)
+                let startUV = logicalUV(from: event.locationInWindow) ?? (0.5, 0.5)
+                trackpadU = startUV.u
+                trackpadV = startUV.v
                 isTrackpadSwiping = true
-                controlClient.sendTouch(action: 0, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+                videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
 
             case .changed:
                 if !isTrackpadSwiping {
-                    let startPt = androidPoint(from: event.locationInWindow) ?? (screen.width / 2, screen.height / 2)
-                    trackpadX = CGFloat(startPt.x)
-                    trackpadY = CGFloat(startPt.y)
+                    let startUV = logicalUV(from: event.locationInWindow) ?? (0.5, 0.5)
+                    trackpadU = startUV.u
+                    trackpadV = startUV.v
                     isTrackpadSwiping = true
-                    controlClient.sendTouch(action: 0, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                    let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+                    videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
                 }
-                trackpadX = max(10, min(CGFloat(screen.width - 10), trackpadX + event.scrollingDeltaX * scaleX))
-                trackpadY = max(10, min(CGFloat(screen.height - 10), trackpadY + event.scrollingDeltaY * scaleY))
-                controlClient.sendTouch(action: 2, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                trackpadU = max(0.01, min(0.99, trackpadU + du))
+                trackpadV = max(0.01, min(0.99, trackpadV + dv))
+                let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+                videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
 
             case .ended, .cancelled:
                 if isTrackpadSwiping {
-                    controlClient.sendTouch(action: 1, x: Int(trackpadX), y: Int(trackpadY), pointerId: -3)
+                    let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+                    videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 1)
                     isTrackpadSwiping = false
                 }
             default:
@@ -453,9 +526,9 @@ final class InteractiveMetalView: MTKView {
             guard now - lastWheelSwipeTime > 0.28, abs(event.scrollingDeltaY) > 0.1 else { return }
             lastWheelSwipeTime = now
             if event.scrollingDeltaY < 0 {
-                controlClient.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
+                sendHardwareSwipe(fromV: 0.78, toV: 0.22)
             } else {
-                controlClient.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
+                sendHardwareSwipe(fromV: 0.24, toV: 0.78)
             }
         }
     }
@@ -488,9 +561,9 @@ final class InteractiveMetalView: MTKView {
         }
 
         switch event.keyCode {
-        case 125: controlClient?.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22)
-        case 126: controlClient?.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78)
-        case 49: controlClient?.sendTapCenter()
+        case 125: sendHardwareSwipe(fromV: 0.78, toV: 0.22)
+        case 126: sendHardwareSwipe(fromV: 0.24, toV: 0.78)
+        case 49: sendHardwareTapCenter()
         case 53: onSmartBack?()
         case 51: controlClient?.sendKeycode(67)
         case 36, 76: controlClient?.sendKeycode(66)

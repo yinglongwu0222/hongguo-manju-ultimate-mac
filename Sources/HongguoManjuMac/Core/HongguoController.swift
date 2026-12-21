@@ -284,10 +284,40 @@ final class HongguoController: ObservableObject {
         showToast(config.fillEntireScreenInFullScreen ? "全屏：零黑边铺满整屏" : "全屏：16:9 完整原比例")
     }
 
-    func nextEpisode() { controlClient.sendSmoothSwipe(fromYRatio: 0.78, toYRatio: 0.22) }
-    func previousEpisode() { controlClient.sendSmoothSwipe(fromYRatio: 0.24, toYRatio: 0.78) }
-    func togglePlayPause() { controlClient.sendTapCenter() }
+    func nextEpisode() { sendHardwareSwipe(fromV: 0.78, toV: 0.22) }
+    func previousEpisode() { sendHardwareSwipe(fromV: 0.24, toV: 0.78) }
+    func togglePlayPause() {
+        let renderer = metalRenderer
+        let client = videoClient
+        DispatchQueue.global(qos: .userInteractive).async {
+            let pt = renderer.panelPoint(fromLogicalU: 0.5, v: 0.5)
+            client.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
+            usleep(30_000)
+            client.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 2)
+        }
+    }
     func toggleRotate() { controlClient.sendRotateDevice() }
+
+    private func sendHardwareSwipe(fromV: CGFloat, toV: CGFloat, durationMs: Int = 125) {
+        let renderer = metalRenderer
+        let client = videoClient
+        let steps = 9
+        DispatchQueue.global(qos: .userInteractive).async {
+            let start = renderer.panelPoint(fromLogicalU: 0.5, v: fromV)
+            client.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
+            let stepUs = UInt32((durationMs * 1000) / steps)
+            for s in 1...steps {
+                usleep(stepUs)
+                let t = CGFloat(s) / CGFloat(steps)
+                let eased = 1.0 - (1.0 - t) * (1.0 - t)
+                let v = fromV + (toV - fromV) * eased
+                let pt = renderer.panelPoint(fromLogicalU: 0.5, v: v)
+                client.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
+            }
+            let end = renderer.panelPoint(fromLogicalU: 0.5, v: toV)
+            client.sendPanelTouch(x: end.x, y: end.y, pressure: 0, identifier: 2)
+        }
+    }
 
     func saveConfig() {
         config.save()
@@ -305,7 +335,7 @@ final class HongguoController: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollDisplayAndKioskState()
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
     }

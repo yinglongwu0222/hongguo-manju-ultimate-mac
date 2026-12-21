@@ -505,34 +505,38 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
     }
 
-    /// Queries top focused activity and current display rotation in one fast ADB roundtrip (~15ms).
+    /// Queries top focused activity, active modal window count, and current display rotation in one fast ADB roundtrip (~15ms).
     /// Powers BOTH our Kiosk Guard (never drops to Android Google desktop!) AND automatic macOS Full Screen!
     func queryDisplayAndFocusState(serial: String) async -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
         guard let adb = findADB() else { return nil }
-        let cmd = "dumpsys window displays | grep -m1 'mCurrentRotation='; dumpsys window | grep -m1 'mCurrentFocus='"
+        let cmd = "dumpsys window displays | grep -m1 'mCurrentRotation='; dumpsys window | grep -m1 'mCurrentFocus='; echo \"HG_WINS=$(dumpsys window windows | grep -c 'WindowStateAnimator.*com.kylin.read/')\""
         guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 4),
               res.isSuccess else { return nil }
 
         var rot = 0
         var isHongguo = true
-        var isRootHome = false
+        var isMainActivityFocus = false
+        var hongguoWindowCount = 1
         for line in res.stdout.components(separatedBy: .newlines) {
             if line.contains("mCurrentRotation=") {
                 if line.contains("ROTATION_90") { rot = 1 }
                 else if line.contains("ROTATION_180") { rot = 2 }
                 else if line.contains("ROTATION_270") { rot = 3 }
                 else { rot = 0 }
-            }
-            if line.contains("mCurrentFocus=") {
+            } else if line.contains("mCurrentFocus=") {
                 if line.contains("com.kylin.read") {
                     isHongguo = true
-                    isRootHome = line.contains("MainFragmentActivity")
+                    isMainActivityFocus = line.contains("MainFragmentActivity")
                 } else if line.contains("Launcher") || line.contains("FallbackHome") || line.contains("com.android.launcher") {
                     isHongguo = false
-                    isRootHome = false
+                    isMainActivityFocus = false
                 }
+            } else if line.hasPrefix("HG_WINS=") {
+                hongguoWindowCount = Int(line.dropFirst("HG_WINS=".count).trimmingCharacters(in: .whitespaces)) ?? 1
             }
         }
+        // Only treat as bare root home feed when NO in-app modal/comment/login dialog is stacked on top of MainFragmentActivity!
+        let isRootHome = isMainActivityFocus && hongguoWindowCount <= 1
         return (isHongguo, isRootHome, rot)
     }
 

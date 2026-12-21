@@ -18,6 +18,7 @@ struct TheaterWindowView: View {
 
             MetalVideoCanvasView(
                 renderer: controller.metalRenderer,
+                videoClient: controller.videoClient,
                 controlClient: controller.controlClient,
                 androidRotation: controller.androidRotation,
                 fillMode: controller.isWindowFullScreen && controller.config.fillEntireScreenInFullScreen,

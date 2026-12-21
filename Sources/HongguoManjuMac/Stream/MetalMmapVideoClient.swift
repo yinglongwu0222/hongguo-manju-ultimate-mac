@@ -21,6 +21,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     private let port: UInt16
     private let mmapSize = 24 * 1024 * 1024 // Enough for up to 2K+ RGBA8888
     private let lock = NSLock()
+    private let writeLock = NSLock()
 
     private var socketFD: Int32 = -1
     private var mmapFD: Int32 = -1
@@ -74,12 +75,14 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             self.hasNotifiedFirstFrame = false
         }
 
-        // 3. Perform cleartext HTTP/2 (h2c) handshake + send gRPC streamScreenshot(RGBA8888, MMAP)
-        try sendH2StreamScreenshotRequest(fd: sfd, mmapPath: path)
+        // 3. Perform cleartext HTTP/2 (h2c) handshake:
+        //    - Stream 1: streamScreenshot (RGBA8888, MMAP)
+        //    - Stream 3: streamInputEvent (hardware virtio_input_multi_touch in unrotated panel coordinates)
+        try sendH2InitStreams(fd: sfd, mmapPath: path)
 
         // 4. Read HTTP/2 DATA frames on high-priority interactive thread
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            self?.readLoop(fd: sfd, ptr: ptr)
+            self?.readLoop(fd: sfd)
         }
     }
 
@@ -103,9 +106,45 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         if !path.isEmpty { unlink(path) }
     }
 
+    /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 Stream 3.
+    /// Coordinates `(x, y)` are in natural (unrotated) physical panel pixels — 100% accurate in EVERY rotation (`0°/90°/180°/270°`)!
+    func sendPanelTouch(x: Int, y: Int, pressure: Int, identifier: Int = 0) {
+        let fd = lock.withLock { stopped ? Int32(-1) : socketFD }
+        guard fd >= 0 else { return }
+
+        let cx = max(0, x)
+        let cy = max(0, y)
+
+        // Touch { x = 1, y = 2, identifier = 3, pressure = 4 }
+        var touchPB = Data()
+        if cx > 0 { touchPB.append(0x08); appendVarint(&touchPB, UInt64(cx)) }
+        if cy > 0 { touchPB.append(0x10); appendVarint(&touchPB, UInt64(cy)) }
+        if identifier > 0 { touchPB.append(0x18); appendVarint(&touchPB, UInt64(identifier)) }
+        if pressure > 0 { touchPB.append(0x20); appendVarint(&touchPB, UInt64(pressure)) }
+
+        // TouchEvent { repeated Touch touches = 1 }
+        var tePB = Data([0x0A])
+        appendVarint(&tePB, UInt64(touchPB.count))
+        tePB.append(touchPB)
+
+        // InputEvent { TouchEvent touch_event = 2 }
+        var iePB = Data([0x12])
+        appendVarint(&iePB, UInt64(tePB.count))
+        iePB.append(tePB)
+
+        var grpcFrame = Data(capacity: 5 + iePB.count)
+        grpcFrame.append(0x00)
+        appendBE(&grpcFrame, UInt32(iePB.count))
+        grpcFrame.append(iePB)
+
+        var frame = Data(capacity: 9 + grpcFrame.count)
+        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: 3, payload: grpcFrame)
+        _ = sendAllLocked(fd: fd, data: frame)
+    }
+
     // MARK: - Minimal Cleartext HTTP/2 (h2c) Client
 
-    private func sendH2StreamScreenshotRequest(fd: Int32, mmapPath: String) throws {
+    private func sendH2InitStreams(fd: Int32, mmapPath: String) throws {
         var out = Data()
 
         // HTTP/2 connection preface
@@ -124,15 +163,15 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         appendBE(&wu, UInt32(32 * 1024 * 1024))
         appendH2Frame(&out, type: 0x08, flags: 0x00, streamId: 0, payload: wu)
 
-        // HEADERS frame for Stream 1 (static HPACK encoding, zero Huffman/dynamic table complexity)
-        var hpack = Data()
-        hpack.append(0x83) // :method: POST (static index 3)
-        hpack.append(0x86) // :scheme: http (static index 6)
-        appendHPACKLiteral(&hpack, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamScreenshot") // :path
-        appendHPACKLiteral(&hpack, indexedName: 1, value: "127.0.0.1:\(port)") // :authority
-        appendHPACKLiteral(&hpack, indexedName: 31, value: "application/grpc") // content-type
-        appendHPACKNewHeader(&hpack, name: "te", value: "trailers")
-        appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: 1, payload: hpack) // END_HEADERS
+        // Stream 1: streamScreenshot (server streaming uncompressed MMAP RGBA8888)
+        var hpack1 = Data()
+        hpack1.append(0x83) // :method: POST
+        hpack1.append(0x86) // :scheme: http
+        appendHPACKLiteral(&hpack1, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamScreenshot")
+        appendHPACKLiteral(&hpack1, indexedName: 1, value: "127.0.0.1:\(port)")
+        appendHPACKLiteral(&hpack1, indexedName: 31, value: "application/grpc")
+        appendHPACKNewHeader(&hpack1, name: "te", value: "trailers")
+        appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: 1, payload: hpack1) // END_HEADERS
 
         // Protobuf request: ImageFormat { format = 1 (RGBA8888), transport = { channel = 1 (MMAP), handle = "file://..." } }
         let handleBytes = ("file://" + mmapPath).data(using: .utf8)!
@@ -145,19 +184,28 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         reqPB.append(transportPB)
 
         var grpcFrame = Data(capacity: 5 + reqPB.count)
-        grpcFrame.append(0x00) // uncompressed
+        grpcFrame.append(0x00)
         appendBE(&grpcFrame, UInt32(reqPB.count))
         grpcFrame.append(reqPB)
+        appendH2Frame(&out, type: 0x00, flags: 0x01, streamId: 1, payload: grpcFrame) // END_STREAM
 
-        // DATA frame for Stream 1 with END_STREAM (0x01)
-        appendH2Frame(&out, type: 0x00, flags: 0x01, streamId: 1, payload: grpcFrame)
+        // Stream 3: streamInputEvent (client streaming hardware multi-touch, stays open!)
+        var hpack3 = Data()
+        hpack3.append(0x83) // :method: POST
+        hpack3.append(0x86) // :scheme: http
+        appendHPACKLiteral(&hpack3, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamInputEvent")
+        appendHPACKLiteral(&hpack3, indexedName: 1, value: "127.0.0.1:\(port)")
+        appendHPACKLiteral(&hpack3, indexedName: 31, value: "application/grpc")
+        appendHPACKNewHeader(&hpack3, name: "te", value: "trailers")
+        appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: 3, payload: hpack3) // END_HEADERS (no END_STREAM)
 
-        if !sendAll(fd: fd, data: out) {
-            throw NSError(domain: "MetalMmapVideoClient", code: 5004, userInfo: [NSLocalizedDescriptionKey: "发送 gRPC 显存请求失败"])
+        if !sendAllLocked(fd: fd, data: out) {
+            throw NSError(domain: "MetalMmapVideoClient", code: 5004, userInfo: [NSLocalizedDescriptionKey: "发送 gRPC 显存与触控请求失败"])
         }
     }
 
-    private func readLoop(fd: Int32, ptr: UnsafeMutableRawPointer) {
+    private func readLoop(fd: Int32) {
+        guard let ptr = lock.withLock({ mmapPtr }) else { return }
         var grpcBuffer = Data()
         var pendingWindowAck: UInt32 = 0
 
@@ -179,14 +227,14 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 if (flags & 0x01) == 0 {
                     var ack = Data()
                     appendH2Frame(&ack, type: 0x04, flags: 0x01, streamId: 0, payload: Data())
-                    _ = sendAll(fd: fd, data: ack)
+                    _ = sendAllLocked(fd: fd, data: ack)
                 }
 
             case 0x06: // PING -> echo ACK
                 if (flags & 0x01) == 0 && payload.count == 8 {
                     var ack = Data()
                     appendH2Frame(&ack, type: 0x06, flags: 0x01, streamId: 0, payload: payload)
-                    _ = sendAll(fd: fd, data: ack)
+                    _ = sendAllLocked(fd: fd, data: ack)
                 }
 
             case 0x00: // DATA on stream 1
@@ -199,21 +247,22 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                         appendBE(&inc, pendingWindowAck)
                         appendH2Frame(&wuFrames, type: 0x08, flags: 0x00, streamId: 0, payload: inc)
                         appendH2Frame(&wuFrames, type: 0x08, flags: 0x00, streamId: 1, payload: inc)
-                        _ = sendAll(fd: fd, data: wuFrames)
+                        _ = sendAllLocked(fd: fd, data: wuFrames)
                         pendingWindowAck = 0
                     }
                     drainGRPCMessages(&grpcBuffer, mmapPtr: ptr)
                 }
 
             case 0x03, 0x07: // RST_STREAM or GOAWAY
-                onLog?("[MetalMmap] 收到流终止帧 type=\(type)")
-                break
+                if type == 0x07 || streamId == 1 {
+                    onLog?("[MetalMmap] 收到流终止帧 type=\(type) stream=\(streamId)")
+                }
 
             default:
                 break
             }
 
-            if type == 0x03 || type == 0x07 || (type == 0x00 && (flags & 0x01) != 0) {
+            if type == 0x07 || (type == 0x03 && streamId == 1) || (type == 0x00 && streamId == 1 && (flags & 0x01) != 0) {
                 break
             }
         }
@@ -355,17 +404,19 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         throw NSError(domain: "MetalMmapVideoClient", code: 5005, userInfo: [NSLocalizedDescriptionKey: "连接本地 Metal 显存通道超时"])
     }
 
-    private func sendAll(fd: Int32, data: Data) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard var ptr = raw.baseAddress else { return false }
-            var remaining = data.count
-            while remaining > 0 {
-                let sent = Darwin.send(fd, ptr, remaining, 0)
-                if sent <= 0 { return false }
-                ptr = ptr.advanced(by: sent)
-                remaining -= sent
+    private func sendAllLocked(fd: Int32, data: Data) -> Bool {
+        writeLock.withLock {
+            data.withUnsafeBytes { raw in
+                guard var ptr = raw.baseAddress else { return false }
+                var remaining = data.count
+                while remaining > 0 {
+                    let sent = Darwin.send(fd, ptr, remaining, 0)
+                    if sent <= 0 { return false }
+                    ptr = ptr.advanced(by: sent)
+                    remaining -= sent
+                }
+                return true
             }
-            return true
         }
     }
 
