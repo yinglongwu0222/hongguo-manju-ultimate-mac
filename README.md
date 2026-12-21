@@ -6,12 +6,11 @@
 
 ## 核心特性（v0.2 极致丝滑版）
 
-- **Apple Silicon 深度性能压榨**：
-  - **零软编码直出**：默认由 M 芯片 Metal GPU 直接合成输出，彻底消除投屏软件编码卡顿；
-  - **ASG 零拷贝显存通道**（`hw.gltransport = asg`）+ 关闭 `GLPipeChecksum` 校验开销；
-  - **120Hz ProMotion 高刷支持**（`hw.lcd.vsync = 120`，可在设置中切换 120/90/60Hz）；
-  - **自动禁用 GMS 后台常驻**（红果不依赖 Google 服务，显著降低 CPU 与发热）；
-  - **ARM64 原生 AOT 预编译**（安装/升级 APK 后自动编译为原生 ARM64 机器码）。
+- **Apple Silicon 深度性能与稳定压榨**：
+  - **纯净 AOSP Android 14 ARM64 内核**（`system-images;android-34;default;arm64-v8a`）：原生支持 macOS Metal GLES 3.0 加速，彻底消除 Google Play Services 弹窗与后台寄生占用；
+  - **零软编码直出**：默认由 M 芯片 Metal GPU 直接合成输出，彻底消除投屏软编码卡顿；
+  - **无打孔全面屏**：纯平 720×1600 无边框/无挖孔显示 + 现代全面屏手势条；
+  - **ARM64 原生 AOT 预编译** + **6GB 零 Swap 内存配额**。
 - **macOS 剧场式极简界面 + 悬浮玻璃控制条**：
   - 进入剧场后主控台自动退隐，桌面上仅保留**红果画面 + 不抢焦点的 macOS 磨砂玻璃悬浮控制条**；
   - 全部技术依赖与日志收纳于设置抽屉，日常零打扰。
@@ -33,11 +32,11 @@
 系统要求：Apple Silicon Mac（M1 及以上）、macOS 14+、Xcode / Swift 6、Homebrew。
 
 ```bash
-# 编译并打包为原生「红果漫剧.app」
-make app
+# 编译并安装到系统 /Applications/红果漫剧.app
+make install
 
 # 启动应用
-open dist/红果漫剧.app
+open /Applications/红果漫剧.app
 
 # 可选：打包为 DMG 用于 GitHub Release 分发
 make dmg
