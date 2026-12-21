@@ -5,7 +5,7 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("红果漫剧 macOS 专版")
+            Text("红果漫剧 · M 芯片专版")
                 .font(.headline)
             Text(controller.phase.label)
                 .font(.caption)
@@ -14,7 +14,7 @@ struct MenuBarView: View {
             Divider()
 
             if controller.phase == .running {
-                Button("打开 / 切回红果窗口") {
+                Button("切回红果剧场") {
                     Task { await controller.relaunchHongguoInsideKernel() }
                 }
                 Button("下一集") {
@@ -30,15 +30,16 @@ struct MenuBarView: View {
                 Button(controller.config.orientation == .landscape ? "切换为竖屏" : "切换为横屏") {
                     Task { await controller.toggleOrientation() }
                 }
-                Button(controller.config.alwaysOnTop ? "取消置顶小窗" : "开启置顶小窗") {
-                    controller.toggleAlwaysOnTop()
+                Button(controller.config.showFloatingHUD ? "隐藏悬浮玻璃控制条" : "显示悬浮玻璃控制条") {
+                    controller.config.showFloatingHUD.toggle()
+                    controller.saveConfig()
                 }
                 Divider()
-                Button("安全关闭后台内核") {
+                Button("安全关闭红果剧场") {
                     Task { await controller.stopAll() }
                 }
             } else {
-                Button("一键启动红果漫剧") {
+                Button("进入红果剧场") {
                     Task { await controller.startHongguo() }
                 }
                 .disabled(controller.phase.isBusy)
@@ -46,10 +47,7 @@ struct MenuBarView: View {
 
             Divider()
             Button("显示主控台") {
-                NSApp.activate(ignoringOtherApps: true)
-                for win in NSApp.windows where win.canBecomeMain {
-                    win.makeKeyAndOrderFront(nil)
-                }
+                controller.showMainWindow()
             }
             Button("退出红果漫剧") {
                 NSApp.terminate(nil)

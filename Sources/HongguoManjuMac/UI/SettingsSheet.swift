@@ -3,9 +3,10 @@ import SwiftUI
 struct SettingsSheet: View {
     @ObservedObject var controller: HongguoController
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 0) {
             HStack {
                 Text("红果漫剧专版设置")
                     .font(.title3.bold())
@@ -16,73 +17,175 @@ struct SettingsSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
 
-            Form {
-                Section("展示模式") {
-                    Picker("画面输出方式", selection: $controller.config.displayMode) {
-                        ForEach(RuntimeConfig.DisplayMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    Text(controller.config.displayMode.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            Picker("", selection: $selectedTab) {
+                Text("流畅度与画面").tag(0)
+                Text("环境与更新").tag(1)
+                Text("运行日志").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
 
-                    Toggle("纯净窗口默认置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
-                    Toggle("无标题栏极简无边框模式", isOn: $controller.config.borderlessWindow)
-                    Toggle("转发安卓音频到 Mac 扬声器", isOn: $controller.config.enableAudio)
+            Divider()
+
+            Group {
+                if selectedTab == 0 {
+                    performanceTab
+                } else if selectedTab == 1 {
+                    environmentTab
+                } else {
+                    logsTab
                 }
+            }
+        }
+        .frame(width: 520, height: 540)
+    }
 
-                Section("画质与性能（M 芯片调优）") {
-                    Picker("虚拟屏幕分辨率", selection: $controller.config.resolution) {
-                        ForEach(RuntimeConfig.ResolutionPreset.allCases) { preset in
-                            Text(preset.title).tag(preset)
-                        }
-                    }
-                    Picker("帧率上限", selection: $controller.config.maxFPS) {
-                        Text("60 FPS（推荐）").tag(60)
-                        Text("30 FPS（更省电）").tag(30)
-                    }
-                    Picker("画面码率", selection: $controller.config.videoBitrateMbps) {
-                        Text("8 Mbps（轻量）").tag(8)
-                        Text("16 Mbps（高清推荐）").tag(16)
-                        Text("24 Mbps（极致清晰）").tag(24)
-                    }
-                    Picker("CPU 核心数", selection: $controller.config.cpuCores) {
-                        Text("4 核（推荐）").tag(4)
-                        Text("6 核（高性能）").tag(6)
-                        Text("2 核（低占用）").tag(2)
-                    }
-                    Picker("内存分配", selection: $controller.config.ramMB) {
-                        Text("4 GB（推荐）").tag(4096)
-                        Text("6 GB").tag(6144)
-                        Text("3 GB").tag(3072)
-                    }
-                    Picker("GPU 加速模式", selection: $controller.config.gpuMode) {
-                        Text("Host Metal 原生加速（推荐）").tag("host")
-                        Text("自动（兼容性备选）").tag("auto")
+    private var performanceTab: some View {
+        Form {
+            Section("渲染管线（决定丝滑度的核心）") {
+                Picker("画面输出模式", selection: $controller.config.displayMode) {
+                    ForEach(RuntimeConfig.DisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
                     }
                 }
+                Text(controller.config.displayMode.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                Section("目录与数据位置（与客户端分离，更新不丢数据）") {
-                    LabeledContent("Android SDK") {
-                        Text(controller.envStatus.sdkRoot).font(.caption.monospaced()).lineLimit(1)
-                    }
-                    LabeledContent("虚拟设备数据") {
-                        Text(RuntimeConfig.avdDirectory.path).font(.caption.monospaced()).lineLimit(1)
-                    }
-                    LabeledContent("APK 缓存") {
-                        Text(RuntimeConfig.apkCacheDirectory.path).font(.caption.monospaced()).lineLimit(1)
+                Picker("刷新率 (VSync)", selection: $controller.config.refreshRateHz) {
+                    Text("120 Hz ProMotion（推荐）").tag(120)
+                    Text("90 Hz 均衡").tag(90)
+                    Text("60 Hz 标准省电").tag(60)
+                }
+
+                Picker("虚拟画布分辨率", selection: $controller.config.resolution) {
+                    ForEach(RuntimeConfig.ResolutionPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
                     }
                 }
             }
-            .formStyle(.grouped)
 
-            Text("注：分辨率、CPU、内存和展示模式修改后，会在下次重启内核时生效；纯净窗口置顶与无边框会即时生效。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Section("M 芯片硬件资源分配") {
+                Picker("CPU 性能核心", selection: $controller.config.cpuCores) {
+                    Text("4 核（低中断开销推荐）").tag(4)
+                    Text("6 核（多任务高并发）").tag(6)
+                }
+                Picker("内存配额", selection: $controller.config.ramMB) {
+                    Text("6 GB（零 Swap 抖动推荐）").tag(6144)
+                    Text("4 GB（轻量）").tag(4096)
+                }
+                Toggle("禁用后台 Google Play Services（大幅降低 CPU/发热）", isOn: $controller.config.disableGMSBloat)
+            }
+
+            Section("macOS 原生交互") {
+                Toggle("观剧时显示 macOS 磨砂玻璃悬浮控制条", isOn: $controller.config.showFloatingHUD)
+                Toggle("进入剧场后自动隐藏主控台窗口", isOn: $controller.config.autoHideMainWindowWhenRunning)
+                if controller.config.displayMode == .pureWindow {
+                    Toggle("悬浮小窗默认置顶", isOn: $controller.config.alwaysOnTop)
+                    Toggle("无标题栏无边框模式", isOn: $controller.config.borderlessWindow)
+                }
+            }
+
+            if controller.phase == .running {
+                Section {
+                    Button("立即冷重启内核使新性能参数生效") {
+                        controller.saveConfig()
+                        dismiss()
+                        Task { await controller.restartWithCurrentPerformanceConfig() }
+                    }
+                }
+            }
         }
-        .padding(20)
-        .frame(width: 500, height: 560)
+        .formStyle(.grouped)
+    }
+
+    private var environmentTab: some View {
+        Form {
+            Section("红果漫剧 APK 版本") {
+                LabeledContent("当前已安装") {
+                    Text(controller.installedVersion.map { "v\($0)" } ?? "未检测（启动后读取）")
+                }
+                HStack {
+                    Button(controller.isCheckingUpdate ? "正在查询官网..." : "检查官网最新版") {
+                        Task { await controller.checkOfficialAPKUpdate() }
+                    }
+                    .disabled(controller.isCheckingUpdate)
+                    Button("一键从官网覆盖升级") {
+                        dismiss()
+                        Task { await controller.updateFromOfficialSite() }
+                    }
+                    .disabled(controller.phase.isBusy)
+                }
+            }
+
+            Section("Apple Silicon 底层依赖自检") {
+                envLine("Apple Silicon ARM64", ok: controller.envStatus.isAppleSilicon)
+                envLine("OpenJDK 17", ok: controller.envStatus.javaHome != nil)
+                envLine("Google ARM64 Emulator & ADB", ok: controller.envStatus.emulatorPath != nil && controller.envStatus.adbPath != nil)
+                envLine("Android 14 ARM64 镜像", ok: controller.envStatus.hasARM64Image)
+                envLine("红果专用虚拟设备", ok: controller.envStatus.hasAVD)
+                envLine("scrcpy 悬浮窗组件", ok: controller.envStatus.scrcpyPath != nil)
+
+                if !controller.envStatus.missingSummary.isEmpty {
+                    Button("一键补全缺失环境") {
+                        dismiss()
+                        Task { await controller.bootstrapEnvironment() }
+                    }
+                }
+            }
+
+            Section("独立数据目录（升级 App 不丢数据）") {
+                LabeledContent("Android SDK") { Text(controller.envStatus.sdkRoot).font(.caption.monospaced()).lineLimit(1) }
+                LabeledContent("虚拟设备") { Text(RuntimeConfig.avdDirectory.path).font(.caption.monospaced()).lineLimit(1) }
+                LabeledContent("APK 缓存") { Text(RuntimeConfig.apkCacheDirectory.path).font(.caption.monospaced()).lineLimit(1) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var logsTab: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("共 \(controller.logs.count) 条日志")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if controller.phase == .running {
+                    Text(String(format: "CPU %.0f%% · RAM %d MB", controller.cpuPercent, controller.ramMB))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Button("清空") { controller.logs.removeAll() }
+                    .buttonStyle(.link)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(controller.logs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, 12)
+    }
+
+    private func envLine(_ title: String, ok: Bool) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(ok ? .green : .orange)
+        }
     }
 }

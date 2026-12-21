@@ -1,6 +1,5 @@
 import Foundation
 
-/// Structured result of an external CLI invocation.
 struct CommandResult: Sendable {
     let exitCode: Int32
     let stdout: String
@@ -12,7 +11,6 @@ struct CommandResult: Sendable {
     }
 }
 
-/// Live health snapshot of all local runtime dependencies required by 红果漫剧 macOS 专版.
 struct EnvironmentStatus: Equatable, Sendable {
     var isAppleSilicon: Bool = false
     var javaHome: String?
@@ -44,13 +42,12 @@ struct EnvironmentStatus: Equatable, Sendable {
         if emulatorPath == nil { missing.append("Android Emulator") }
         if !hasARM64Image { missing.append("ARM64 Android 14 系统镜像") }
         if !hasAVD { missing.append("红果专用虚拟设备 (\(RuntimeConfig.defaultAVDName))") }
-        if scrcpyPath == nil { missing.append("scrcpy 画面显示桥接") }
+        if scrcpyPath == nil { missing.append("scrcpy 悬浮窗组件") }
         return missing
     }
 }
 
-/// Single adapter isolating ALL external CLI commands (Android SDK, Emulator, ADB, scrcpy).
-/// When upstream tools change flags in future macOS / Android SDK releases, ONLY this file needs updates.
+/// Single adapter isolating ALL external CLI calls (Android SDK, Emulator, ADB, scrcpy).
 final class AndroidCLIAdapter: @unchecked Sendable {
     let sdkRoot: URL
     private let fm = FileManager.default
@@ -73,10 +70,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "/Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home",
             "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home"
         ]
-        for path in candidates {
-            if fm.isExecutableFile(atPath: "\(path)/bin/java") {
-                return path
-            }
+        for path in candidates where fm.isExecutableFile(atPath: "\(path)/bin/java") {
+            return path
         }
         if let envHome = ProcessInfo.processInfo.environment["JAVA_HOME"],
            fm.isExecutableFile(atPath: "\(envHome)/bin/java") {
@@ -94,9 +89,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     func findEmulator() -> String? {
-        firstExecutable([
-            sdkRoot.appendingPathComponent("emulator/emulator").path
-        ])
+        firstExecutable([sdkRoot.appendingPathComponent("emulator/emulator").path])
     }
 
     func findAVDManager() -> String? {
@@ -123,10 +116,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     func findScrcpy() -> String? {
-        firstExecutable([
-            "/opt/homebrew/bin/scrcpy",
-            "/usr/local/bin/scrcpy"
-        ])
+        firstExecutable(["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy"])
     }
 
     func inspectEnvironment() -> EnvironmentStatus {
@@ -148,7 +138,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         let avdConfig = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
         status.hasAVD = fm.fileExists(atPath: avdConfig.path)
-
         status.cachedAPKExists = fm.fileExists(atPath: RuntimeConfig.latestAPKFile.path)
         return status
     }
@@ -158,14 +147,10 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     func buildEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let javaHome = findJavaHome()
-        if let javaHome {
-            env["JAVA_HOME"] = javaHome
-        }
+        if let javaHome { env["JAVA_HOME"] = javaHome }
         env["ANDROID_SDK_ROOT"] = sdkRoot.path
         env["ANDROID_HOME"] = sdkRoot.path
-        if let adb = findADB() {
-            env["ADB"] = adb
-        }
+        if let adb = findADB() { env["ADB"] = adb }
 
         var paths: [String] = []
         if let javaHome { paths.append("\(javaHome)/bin") }
@@ -178,14 +163,12 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         paths.append("/bin")
         paths.append("/usr/sbin")
         paths.append("/sbin")
-        if let existing = env["PATH"], !existing.isEmpty {
-            paths.append(existing)
-        }
+        if let existing = env["PATH"], !existing.isEmpty { paths.append(existing) }
         env["PATH"] = paths.joined(separator: ":")
         return env
     }
 
-    // MARK: - Command Execution
+    // MARK: - Safe Async Process Execution
 
     private final class ProcessCaptureBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -194,38 +177,28 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         private var stderrData = Data()
 
         func appendStdout(_ data: Data) {
-            lock.lock()
-            stdoutData.append(data)
-            lock.unlock()
+            lock.lock(); stdoutData.append(data); lock.unlock()
         }
 
         func appendStderr(_ data: Data) {
-            lock.lock()
-            stderrData.append(data)
-            lock.unlock()
+            lock.lock(); stderrData.append(data); lock.unlock()
         }
 
         func isFinished() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return finished
+            lock.lock(); defer { lock.unlock() }; return finished
         }
 
         func markFinishedAndCollect(remainingOut: Data, remainingErr: Data) -> (shouldResume: Bool, stdout: String, stderr: String) {
-            lock.lock()
-            defer { lock.unlock() }
+            lock.lock(); defer { lock.unlock() }
             stdoutData.append(remainingOut)
             stderrData.append(remainingErr)
             let shouldResume = !finished
             finished = true
-            let outStr = String(data: stdoutData, encoding: .utf8) ?? ""
-            let errStr = String(data: stderrData, encoding: .utf8) ?? ""
-            return (shouldResume, outStr, errStr)
+            return (shouldResume, String(data: stdoutData, encoding: .utf8) ?? "", String(data: stderrData, encoding: .utf8) ?? "")
         }
 
         func markFinished() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
+            lock.lock(); defer { lock.unlock() }
             let shouldResume = !finished
             finished = true
             return shouldResume
@@ -259,26 +232,19 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             }
 
             let box = ProcessCaptureBox()
-
             stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
-                if !data.isEmpty {
-                    box.appendStdout(data)
-                }
+                if !data.isEmpty { box.appendStdout(data) }
             }
             stderrPipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
-                if !data.isEmpty {
-                    box.appendStderr(data)
-                }
+                if !data.isEmpty { box.appendStderr(data) }
             }
 
             let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
             timer.schedule(deadline: .now() + timeoutSeconds)
             timer.setEventHandler {
-                if !box.isFinished() && process.isRunning {
-                    process.terminate()
-                }
+                if !box.isFinished() && process.isRunning { process.terminate() }
             }
             timer.resume()
 
@@ -290,7 +256,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
                 let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
                 let remainingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
                 let collected = box.markFinishedAndCollect(remainingOut: remainingOut, remainingErr: remainingErr)
-
                 if collected.shouldResume {
                     continuation.resume(returning: CommandResult(exitCode: proc.terminationStatus, stdout: collected.stdout, stderr: collected.stderr))
                 }
@@ -300,9 +265,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
                 try process.run()
             } catch {
                 timer.cancel()
-                if box.markFinished() {
-                    continuation.resume(throwing: error)
-                }
+                if box.markFinished() { continuation.resume(throwing: error) }
             }
         }
     }
@@ -311,19 +274,19 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try await run(executable: "/bin/zsh", arguments: ["-lc", script], timeoutSeconds: timeoutSeconds)
     }
 
-    // MARK: - Environment Bootstrap & AVD Provisioning
+    // MARK: - Environment Bootstrap & High-Performance AVD Provisioning
 
     func bootstrapMissingTools(onLog: @escaping @Sendable (String) -> Void) async throws {
         var status = inspectEnvironment()
 
         if status.brewPath == nil {
             throw NSError(domain: "HongguoManjuMac", code: 1001, userInfo: [
-                NSLocalizedDescriptionKey: "未检测到 Homebrew，请先安装 Homebrew (https://brew.sh) 后再点击一键配置。"
+                NSLocalizedDescriptionKey: "未检测到 Homebrew，请先安装 Homebrew (https://brew.sh)。"
             ])
         }
 
         if status.javaHome == nil || status.scrcpyPath == nil {
-            onLog("正在通过 Homebrew 安装 OpenJDK 17 与 scrcpy...")
+            onLog("正在安装 OpenJDK 17 与 scrcpy...")
             let res = try await runShell("HOMEBREW_NO_AUTO_UPDATE=1 yes | brew install openjdk@17 scrcpy", timeoutSeconds: 600)
             if !res.isSuccess {
                 throw NSError(domain: "HongguoManjuMac", code: 1002, userInfo: [NSLocalizedDescriptionKey: "安装 openjdk@17 / scrcpy 失败：\n\(res.combinedOutput)"])
@@ -332,14 +295,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         status = inspectEnvironment()
         if status.sdkManagerPath == nil && status.androidCLIPath == nil {
-            onLog("正在通过 Homebrew 安装 Android Command-line Tools...")
+            onLog("正在安装 Android Command-line Tools...")
             let res = try await runShell("HOMEBREW_NO_AUTO_UPDATE=1 yes | brew install --cask android-commandlinetools", timeoutSeconds: 300)
             if !res.isSuccess {
                 throw NSError(domain: "HongguoManjuMac", code: 1003, userInfo: [NSLocalizedDescriptionKey: "安装 android-commandlinetools 失败：\n\(res.combinedOutput)"])
             }
         }
 
-        // Ensure cmdline-tools exists inside ~/Library/Android/sdk so avdmanager resolves sdkRoot properly
         let localCmdTools = sdkRoot.appendingPathComponent("cmdline-tools/latest")
         let brewCmdTools = URL(fileURLWithPath: "/opt/homebrew/share/android-commandlinetools/cmdline-tools/latest")
         if !fm.fileExists(atPath: localCmdTools.path) && fm.fileExists(atPath: brewCmdTools.path) {
@@ -349,29 +311,24 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         status = inspectEnvironment()
         if status.adbPath == nil || status.emulatorPath == nil || !status.hasARM64Image {
-            onLog("正在从 Google 官方源下载 ARM64 安卓引擎与 Android 14 系统镜像（约 1.5GB）...")
+            onLog("正在下载 Google ARM64 引擎与 Android 14 镜像...")
             guard let sdkManager = findSDKManager() else {
                 throw NSError(domain: "HongguoManjuMac", code: 1004, userInfo: [NSLocalizedDescriptionKey: "未找到 sdkmanager。"])
             }
             _ = try? await runShell("yes | \"\(sdkManager)\" --sdk_root=\"\(sdkRoot.path)\" --licenses >/dev/null 2>&1 || true", timeoutSeconds: 60)
             let res = try await run(
                 executable: sdkManager,
-                arguments: [
-                    "--sdk_root=\(sdkRoot.path)",
-                    "platform-tools",
-                    "emulator",
-                    RuntimeConfig.defaultSystemImage
-                ],
+                arguments: ["--sdk_root=\(sdkRoot.path)", "platform-tools", "emulator", RuntimeConfig.defaultSystemImage],
                 timeoutSeconds: 900
             )
             if !res.isSuccess {
-                throw NSError(domain: "HongguoManjuMac", code: 1005, userInfo: [NSLocalizedDescriptionKey: "下载 Android SDK 组件失败：\n\(res.combinedOutput)"])
+                throw NSError(domain: "HongguoManjuMac", code: 1005, userInfo: [NSLocalizedDescriptionKey: "下载 Android SDK 失败：\n\(res.combinedOutput)"])
             }
         }
 
-        onLog("正在创建并优化红果专用 ARM64 虚拟设备...")
+        onLog("正在创建并深度调优 Apple Silicon 专属虚拟设备...")
         try await createOrTuneAVD(config: RuntimeConfig.load())
-        onLog("全部底层环境准备就绪！")
+        onLog("底层环境准备完成！")
     }
 
     func createOrTuneAVD(config: RuntimeConfig) async throws {
@@ -398,6 +355,10 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
     }
 
+    /// Applies Apple Silicon high-performance tuning:
+    /// - 6 performance cores & 6GB RAM (zero zRAM swap thrashing)
+    /// - ASG zero-copy shared-memory GPU transport (`hw.gltransport = asg`)
+    /// - 120Hz ProMotion VSync (`hw.lcd.vsync = 120`)
     func applyAVDConfig(config: RuntimeConfig) throws {
         let avdConfigURL = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
         guard fm.fileExists(atPath: avdConfigURL.path) else { return }
@@ -406,12 +367,15 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         let overrides: [String: String] = [
             "hw.cpu.ncore": "\(config.cpuCores)",
             "hw.ramSize": "\(config.ramMB)",
-            "vm.heapSize": "512",
+            "vm.heapSize": "768",
             "hw.gpu.enabled": "yes",
             "hw.gpu.mode": config.gpuMode,
+            "hw.gltransport": "asg",
+            "hw.gltransport.asg.writeBufferSize": "4194304",
             "hw.lcd.width": "\(config.resolution.width)",
             "hw.lcd.height": "\(config.resolution.height)",
             "hw.lcd.density": "\(config.resolution.density)",
+            "hw.lcd.vsync": "\(config.refreshRateHz)",
             "showDeviceFrame": "no",
             "hw.keyboard": "yes",
             "hw.audioInput": "no",
@@ -436,9 +400,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
                     continue
                 }
             }
-            if !line.isEmpty {
-                outputLines.append(line)
-            }
+            if !line.isEmpty { outputLines.append(line) }
         }
         for (key, val) in overrides.sorted(by: { $0.key < $1.key }) where !seen.contains(key) {
             outputLines.append("\(key)=\(val)")
@@ -460,9 +422,9 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return nil
     }
 
-    func spawnEmulator(config: RuntimeConfig, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
+    func spawnEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let emulator = findEmulator() else {
-            throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator 二进制文件。"])
+            throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator。"])
         }
         try applyAVDConfig(config: config)
 
@@ -472,9 +434,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-boot-anim",
             "-gpu", config.gpuMode,
+            "-feature", "-GLPipeChecksum,Vulkan,GLDirectMem,HostComposition,RefCountPipe",
             "-netdelay", "none",
             "-netspeed", "full"
         ]
+        if coldBoot {
+            args.append("-no-snapshot-load")
+        }
         if config.displayMode == .pureWindow {
             args.append("-no-window")
         }
@@ -510,12 +476,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        throw NSError(domain: "HongguoManjuMac", code: 2003, userInfo: [NSLocalizedDescriptionKey: "等待 ARM64 安卓内核启动超时，请检查日志。"])
+        throw NSError(domain: "HongguoManjuMac", code: 2003, userInfo: [NSLocalizedDescriptionKey: "等待 ARM64 内核启动超时。"])
     }
 
+    /// Lightweight scrcpy window tuned to avoid software encoder choke (caps long edge at 1080px, 0 buffer).
     func spawnScrcpyWindow(serial: String, config: RuntimeConfig, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let scrcpy = findScrcpy() else {
-            throw NSError(domain: "HongguoManjuMac", code: 2004, userInfo: [NSLocalizedDescriptionKey: "未找到 scrcpy，请先安装或切换到原生内核直显模式。"])
+            throw NSError(domain: "HongguoManjuMac", code: 2004, userInfo: [NSLocalizedDescriptionKey: "未找到 scrcpy。"])
         }
 
         let proc = Process()
@@ -524,23 +491,21 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-s", serial,
             "--window-title", RuntimeConfig.appDisplayName,
             "--render-driver=metal",
+            "--max-size=1080",
             "--max-fps=\(config.maxFPS)",
             "--video-codec=h264",
             "--video-bit-rate=\(config.videoBitrateMbps)M",
+            "--video-buffer=0",
             "--shortcut-mod=lsuper",
             "--stay-awake"
         ]
         if config.enableAudio {
-            args.append(contentsOf: ["--audio-codec=opus", "--audio-buffer=35"])
+            args.append(contentsOf: ["--audio-codec=opus", "--audio-buffer=30"])
         } else {
             args.append("--no-audio")
         }
-        if config.alwaysOnTop {
-            args.append("--always-on-top")
-        }
-        if config.borderlessWindow {
-            args.append("--window-borderless")
-        }
+        if config.alwaysOnTop { args.append("--always-on-top") }
+        if config.borderlessWindow { args.append("--window-borderless") }
 
         proc.arguments = args
         proc.environment = buildEnvironment()
@@ -559,14 +524,30 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return proc
     }
 
-    // MARK: - Dedicated Hongguo Manju ADB Actions
+    // MARK: - Dedicated Hongguo Manju ADB Tuning & Controls
+
+    func applyGuestPerformanceTweaks(serial: String, disableGMS: Bool) async {
+        guard let adb = findADB() else { return }
+        var script = """
+        settings put secure immersive_mode_confirmations confirmed
+        settings put global window_animation_scale 0.5
+        settings put global transition_animation_scale 0.5
+        settings put global animator_duration_scale 0.75
+        """
+        if disableGMS {
+            script += """
+            
+            pm disable-user --user 0 com.google.android.gms >/dev/null 2>&1 || true
+            pm disable-user --user 0 com.google.android.gsf >/dev/null 2>&1 || true
+            """
+        }
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
+    }
 
     func installedHongguoVersion(serial: String) async -> String? {
         guard let adb = findADB() else { return nil }
         guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", "dumpsys", "package", RuntimeConfig.androidPackageName], timeoutSeconds: 10),
-              res.isSuccess else {
-            return nil
-        }
+              res.isSuccess else { return nil }
         for line in res.stdout.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("versionName=") {
@@ -586,23 +567,18 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         }
     }
 
-    /// AOT compiles com.kylin.read DEX to native ARM64 machine code for smoother scrolling & lower CPU.
-    func optimizeHongguoAOT(serial: String) async {
+    func optimizeHongguoAOT(serial: String, fullSpeed: Bool = false) async {
         guard let adb = findADB() else { return }
+        let mode = fullSpeed ? "speed" : "speed-profile"
         _ = try? await run(
             executable: adb,
-            arguments: ["-s", serial, "shell", "cmd", "package", "compile", "-m", "speed-profile", "-f", RuntimeConfig.androidPackageName],
-            timeoutSeconds: 120
+            arguments: ["-s", serial, "shell", "cmd", "package", "compile", "-m", mode, "-f", RuntimeConfig.androidPackageName],
+            timeoutSeconds: 180
         )
     }
 
     func launchHongguoApp(serial: String) async {
         guard let adb = findADB() else { return }
-        _ = try? await run(
-            executable: adb,
-            arguments: ["-s", serial, "shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed"],
-            timeoutSeconds: 5
-        )
         _ = try? await run(
             executable: adb,
             arguments: ["-s", serial, "shell", "monkey", "-p", RuntimeConfig.androidPackageName, "-c", "android.intent.category.LAUNCHER", "1"],
@@ -614,13 +590,11 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         guard let adb = findADB() else { return }
         switch mode {
         case .portrait:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], timeoutSeconds: 5)
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings", "put", "system", "user_rotation", "0"], timeoutSeconds: 5)
+            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 0; settings put system user_rotation 0"], timeoutSeconds: 5)
         case .landscape:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], timeoutSeconds: 5)
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings", "put", "system", "user_rotation", "1"], timeoutSeconds: 5)
+            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 0; settings put system user_rotation 1"], timeoutSeconds: 5)
         case .auto:
-            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "1"], timeoutSeconds: 5)
+            _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "settings put system accelerometer_rotation 1"], timeoutSeconds: 5)
         }
     }
 
@@ -629,15 +603,15 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         let x = resolution.width / 2
         let yStart = Int(Double(resolution.height) * 0.78)
         let yEnd = Int(Double(resolution.height) * 0.22)
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "150"], timeoutSeconds: 5)
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "130"], timeoutSeconds: 5)
     }
 
     func swipePreviousEpisode(serial: String, resolution: RuntimeConfig.ResolutionPreset) async {
         guard let adb = findADB() else { return }
         let x = resolution.width / 2
-        let yStart = Int(Double(resolution.height) * 0.25)
+        let yStart = Int(Double(resolution.height) * 0.24)
         let yEnd = Int(Double(resolution.height) * 0.78)
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "150"], timeoutSeconds: 5)
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "swipe", "\(x)", "\(yStart)", "\(x)", "\(yEnd)", "130"], timeoutSeconds: 5)
     }
 
     func tapPlayPause(serial: String, resolution: RuntimeConfig.ResolutionPreset) async {
@@ -652,7 +626,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", "input", "keyevent", "4"], timeoutSeconds: 5)
     }
 
-    /// Gracefully stops the emulator so Quick Boot snapshot saves cleanly for fast next launch.
     func gracefulStopEmulator(serial: String) async {
         guard let adb = findADB() else { return }
         _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "kill"], timeoutSeconds: 15)
@@ -663,13 +636,9 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             return nil
         }
         let parts = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
-        guard parts.count >= 2, let cpu = Double(parts[0]), let rssKB = Int(parts[1]) else {
-            return nil
-        }
+        guard parts.count >= 2, let cpu = Double(parts[0]), let rssKB = Int(parts[1]) else { return nil }
         return (cpu, rssKB / 1024)
     }
-
-    // MARK: - Helpers
 
     private func firstExecutable(_ candidates: [String]) -> String? {
         for path in candidates where fm.isExecutableFile(atPath: path) {

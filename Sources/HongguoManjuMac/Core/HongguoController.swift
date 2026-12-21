@@ -15,14 +15,14 @@ enum EnginePhase: Equatable {
 
     var label: String {
         switch self {
-        case .idle: return "已就绪"
-        case .bootstrapping: return "正在自动配置 M 芯片运行环境..."
-        case .bootingKernel: return "正在启动 ARM64 安卓内核..."
-        case .downloadingAPK(let p): return String(format: "正在下载官网红果漫剧 APK（%.0f%%）...", p * 100)
-        case .installingAPK: return "正在安装并 ARM64 预编译红果漫剧..."
-        case .running: return "红果漫剧运行中"
+        case .idle: return "准备就绪"
+        case .bootstrapping: return "正在自动配置 Apple Silicon 运行环境..."
+        case .bootingKernel: return "正在启动 120Hz Metal 内核..."
+        case .downloadingAPK(let p): return String(format: "正在从官网拉取红果漫剧（%.0f%%）...", p * 100)
+        case .installingAPK: return "正在安装并预编译 ARM64 原生指令..."
+        case .running: return "剧场放映中"
         case .stopping: return "正在保存快照并安全关闭..."
-        case .error(let msg): return "异常：\(msg)"
+        case .error(let msg): return "运行异常：\(msg)"
         }
     }
 
@@ -45,7 +45,7 @@ final class HongguoController: ObservableObject {
     @Published var installedVersion: String?
     @Published var latestOfficialRelease: OfficialAPKRelease?
     @Published var isCheckingUpdate: Bool = false
-    @Published var statusNote: String = "点击下方按钮，一键在 M 芯片 Mac 上启动红果漫剧"
+    @Published var statusNote: String = "Apple Silicon Metal 直出 · 零软编码延迟"
     @Published var cpuPercent: Double = 0
     @Published var ramMB: Int = 0
     @Published var logs: [String] = []
@@ -53,6 +53,7 @@ final class HongguoController: ObservableObject {
 
     let cli = AndroidCLIAdapter()
     let updater = APKUpdater()
+    let floatingHUD = FloatingHUDController()
 
     private var emulatorProcess: Process?
     private var scrcpyProcess: Process?
@@ -62,20 +63,17 @@ final class HongguoController: ObservableObject {
     init() {
         self.config = RuntimeConfig.load()
         self.envStatus = cli.inspectEnvironment()
-        appendLog("红果漫剧 macOS 专版初始化完成（SDK: \(envStatus.sdkRoot)）")
+        appendLog("红果漫剧 macOS 专版已启动（\(config.refreshRateHz)Hz / \(config.displayMode.rawValue)）")
 
         Task {
             await detectExistingSession()
         }
     }
 
-    // MARK: - Logging & Diagnostics
-
     func appendLog(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        let stamped = "[\(formatter.string(from: Date()))] \(message)"
-        logs.append(stamped)
+        logs.append("[\(formatter.string(from: Date()))] \(message)")
         if logs.count > 250 {
             logs.removeFirst(logs.count - 250)
         }
@@ -88,6 +86,34 @@ final class HongguoController: ObservableObject {
     func saveConfig() {
         config.save()
         try? cli.applyAVDConfig(config: config)
+        if phase == .running {
+            if config.showFloatingHUD {
+                showHUD()
+            } else {
+                floatingHUD.hide()
+            }
+        }
+    }
+
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        for win in NSApp.windows where win.canBecomeMain && !(win is NSPanel) {
+            win.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func hideMainWindowIfConfigured() {
+        guard config.autoHideMainWindowWhenRunning else { return }
+        for win in NSApp.windows where win.canBecomeMain && !(win is NSPanel) {
+            win.orderOut(nil)
+        }
+    }
+
+    private func showHUD() {
+        guard config.showFloatingHUD else { return }
+        floatingHUD.show(controller: self) { [weak self] in
+            self?.showMainWindow()
+        }
     }
 
     private func detectExistingSession() async {
@@ -96,18 +122,21 @@ final class HongguoController: ObservableObject {
             activeSerial = serial
             installedVersion = await cli.installedHongguoVersion(serial: serial)
             phase = .running
-            statusNote = "检测到后台 ARM64 内核已在运行（\(serial)），可直接打开画面"
-            appendLog("接管已运行的 ARM64 内核：\(serial)")
+            isDisplayWindowActive = (config.displayMode == .directEmulator)
+            statusNote = "红果漫剧 v\(installedVersion ?? "-") 正在运行（\(config.refreshRateHz)Hz Metal）"
+            appendLog("已接管运行中的内核：\(serial)")
+            startSleepAssertion()
             startResourceMonitor()
+            showHUD()
         }
     }
 
-    // MARK: - One-Click Bootstrap
+    // MARK: - Environment Bootstrap
 
     func bootstrapEnvironment() async {
         guard !phase.isBusy else { return }
         phase = .bootstrapping
-        statusNote = "正在自动安装 OpenJDK 17、Android ARM64 引擎与 scrcpy..."
+        statusNote = "首次启动正在自动配置 M 芯片底层环境..."
         appendLog("开始一键环境配置")
 
         do {
@@ -119,7 +148,7 @@ final class HongguoController: ObservableObject {
             }
             refreshEnvironment()
             phase = .idle
-            statusNote = "环境已全部就绪！现在可以直接启动红果漫剧"
+            statusNote = "环境就绪，点击「进入红果剧场」即刻观看"
         } catch {
             phase = .error(error.localizedDescription)
             statusNote = error.localizedDescription
@@ -127,9 +156,9 @@ final class HongguoController: ObservableObject {
         }
     }
 
-    // MARK: - Launch / Reopen Display
+    // MARK: - Launch & Lifecycle
 
-    func startHongguo() async {
+    func startHongguo(coldBoot: Bool = false) async {
         guard !phase.isBusy else { return }
         refreshEnvironment()
 
@@ -144,19 +173,17 @@ final class HongguoController: ObservableObject {
             let serial: String
             if let existing = await cli.activeEmulatorSerial() {
                 serial = existing
-                appendLog("复用正在运行的 ARM64 内核：\(serial)")
+                appendLog("复用正在运行的内核：\(serial)")
             } else {
                 phase = .bootingKernel
-                statusNote = "正在以 M 芯片硬件加速启动 ARM64 安卓内核（首次约 15 秒，后续快照约 4 秒）..."
-                appendLog("启动 AVD: \(RuntimeConfig.defaultAVDName) (GPU=\(config.gpuMode), 模式=\(config.displayMode.rawValue))")
+                statusNote = "正在以 M 芯片 Metal + ASG 零拷贝通道拉起红果剧场..."
+                appendLog("启动 AVD: \(RuntimeConfig.defaultAVDName) (\(config.cpuCores)核/\(config.ramMB)MB/\(config.refreshRateHz)Hz)")
 
-                let proc = try cli.spawnEmulator(config: config) { [weak self] output in
+                let proc = try cli.spawnEmulator(config: config, coldBoot: coldBoot) { [weak self] output in
                     let lines = output.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                     guard let last = lines.last else { return }
                     if last.contains("ERROR") || last.contains("FATAL") || last.contains("Boot completed") {
-                        Task { @MainActor in
-                            self?.appendLog("[Kernel] \(last)")
-                        }
+                        Task { @MainActor in self?.appendLog("[Kernel] \(last)") }
                     }
                 }
                 emulatorProcess = proc
@@ -167,46 +194,41 @@ final class HongguoController: ObservableObject {
                             self.phase = .idle
                             self.activeSerial = nil
                             self.isDisplayWindowActive = false
+                            self.floatingHUD.hide()
                             self.stopSleepAssertion()
-                            self.statusNote = "ARM64 内核已退出"
-                            self.appendLog("ARM64 内核进程已退出")
+                            self.statusNote = "红果剧场已关闭"
+                            self.showMainWindow()
                         }
                     }
                 }
 
                 serial = try await cli.waitForEmulatorBoot(timeoutSeconds: 95)
-                appendLog("ARM64 内核启动完成：\(serial)")
+                appendLog("内核启动完成：\(serial)")
             }
 
             activeSerial = serial
+            await cli.applyGuestPerformanceTweaks(serial: serial, disableGMS: config.disableGMSBloat)
 
-            // Ensure Hongguo Manju APK is installed
             var version = await cli.installedHongguoVersion(serial: serial)
             if version == nil {
                 var apkURL = RuntimeConfig.latestAPKFile
                 if !FileManager.default.fileExists(atPath: apkURL.path) {
                     phase = .downloadingAPK(0)
-                    statusNote = "未检测到已安装红果漫剧，正在从官网自动下载官方原版 APK..."
+                    statusNote = "正在从官网自动下载红果漫剧官方原版 APK..."
                     let release = try await updater.checkLatestOfficialRelease()
                     latestOfficialRelease = release
-                    appendLog("发现官网最新版本：\(release.parsedVersion ?? release.filename)")
                     apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, received, total in
                         Task { @MainActor in
                             self?.phase = .downloadingAPK(fraction)
-                            let mbRec = Double(received) / 1_048_576.0
-                            let mbTot = Double(total) / 1_048_576.0
-                            self?.statusNote = String(format: "正在下载官网红果漫剧 APK：%.1f / %.1f MB", mbRec, mbTot)
+                            self?.statusNote = String(format: "正在下载官网原版 APK：%.1f / %.1f MB", Double(received) / 1_048_576, Double(total) / 1_048_576)
                         }
                     }
                 }
-
                 phase = .installingAPK
-                statusNote = "正在安装红果漫剧 APK 并进行 ARM64 原生指令优化..."
-                appendLog("安装 APK：\(apkURL.lastPathComponent)")
+                statusNote = "正在安装红果漫剧并执行 ARM64 原生指令优化..."
                 try await cli.installAPK(serial: serial, apkURL: apkURL)
-                await cli.optimizeHongguoAOT(serial: serial)
+                await cli.optimizeHongguoAOT(serial: serial, fullSpeed: false)
                 version = await cli.installedHongguoVersion(serial: serial)
-                appendLog("红果漫剧安装并优化完成：v\(version ?? "未知")")
             }
 
             installedVersion = version
@@ -217,12 +239,15 @@ final class HongguoController: ObservableObject {
                 openOrRestartDisplayWindow(serial: serial)
             } else {
                 isDisplayWindowActive = true
+                focusEmulatorWindow()
             }
 
             phase = .running
-            statusNote = "红果漫剧 v\(installedVersion ?? "-") 已就绪，祝追剧愉快"
+            statusNote = "红果漫剧 v\(installedVersion ?? "-") · \(config.refreshRateHz)Hz Metal"
             startSleepAssertion()
             startResourceMonitor()
+            showHUD()
+            hideMainWindowIfConfigured()
         } catch {
             phase = .error(error.localizedDescription)
             statusNote = error.localizedDescription
@@ -230,9 +255,17 @@ final class HongguoController: ObservableObject {
         }
     }
 
+    func restartWithCurrentPerformanceConfig() async {
+        await stopAll()
+        await startHongguo(coldBoot: true)
+    }
+
     func openOrRestartDisplayWindow(serial: String? = nil) {
         guard let targetSerial = serial ?? activeSerial else { return }
-        guard config.displayMode == .pureWindow else { return }
+        if config.displayMode == .directEmulator {
+            focusEmulatorWindow()
+            return
+        }
 
         if let existing = scrcpyProcess, existing.isRunning {
             existing.terminate()
@@ -242,37 +275,43 @@ final class HongguoController: ObservableObject {
             let proc = try cli.spawnScrcpyWindow(serial: targetSerial, config: config) { [weak self] out in
                 let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.contains("ERROR") || trimmed.contains("WARN") {
-                    Task { @MainActor in
-                        self?.appendLog("[Display] \(trimmed)")
-                    }
+                    Task { @MainActor in self?.appendLog("[Display] \(trimmed)") }
                 }
             }
             scrcpyProcess = proc
             isDisplayWindowActive = true
-            appendLog("纯净 Metal 观看窗口已打开（\(config.maxFPS)fps / \(config.videoBitrateMbps)Mbps）")
-
             proc.terminationHandler = { [weak self] _ in
                 Task { @MainActor in
                     self?.isDisplayWindowActive = false
-                    self?.appendLog("观看窗口已关闭（后台内核仍保持运行，可随时秒开）")
+                    self?.appendLog("悬浮观看窗口已关闭")
                 }
             }
         } catch {
-            appendLog("打开纯净窗口失败：\(error.localizedDescription)")
-            statusNote = "纯净窗口打开失败：\(error.localizedDescription)"
+            appendLog("打开悬浮窗口失败：\(error.localizedDescription)")
+            statusNote = "打开悬浮窗口失败：\(error.localizedDescription)"
+        }
+    }
+
+    func focusEmulatorWindow() {
+        for app in NSWorkspace.shared.runningApplications {
+            let name = app.localizedName ?? ""
+            let exe = app.executableURL?.lastPathComponent ?? ""
+            if exe.contains("qemu-system") || name.contains("Emulator") || name.contains("qemu") {
+                app.activate(options: [.activateAllWindows])
+                break
+            }
         }
     }
 
     func stopAll() async {
         phase = .stopping
-        statusNote = "正在保存快速启动快照并安全关闭内核..."
+        statusNote = "正在保存快速启动快照并安全关闭..."
         monitorTask?.cancel()
         monitorTask = nil
+        floatingHUD.hide()
         stopSleepAssertion()
 
-        if let scrcpy = scrcpyProcess, scrcpy.isRunning {
-            scrcpy.terminate()
-        }
+        if let scrcpy = scrcpyProcess, scrcpy.isRunning { scrcpy.terminate() }
         scrcpyProcess = nil
         isDisplayWindowActive = false
 
@@ -284,25 +323,26 @@ final class HongguoController: ObservableObject {
         }
         if let serial {
             await cli.gracefulStopEmulator(serial: serial)
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            for _ in 0..<25 {
+                let running = await cli.queryEmulatorResourceUsage() != nil
+                if !running { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
         }
-        if let emu = emulatorProcess, emu.isRunning {
-            emu.terminate()
-        }
+        if let emu = emulatorProcess, emu.isRunning { emu.terminate() }
         emulatorProcess = nil
         activeSerial = nil
         cpuPercent = 0
         ramMB = 0
         phase = .idle
-        statusNote = "已安全关闭，下次打开可快速恢复"
-        appendLog("已安全关闭红果漫剧运行环境")
+        statusNote = "已安全关闭，下次启动秒速恢复"
+        showMainWindow()
     }
 
     func synchronousShutdownForTermination() {
+        floatingHUD.hide()
         stopSleepAssertion()
-        if let scrcpy = scrcpyProcess, scrcpy.isRunning {
-            scrcpy.terminate()
-        }
+        if let scrcpy = scrcpyProcess, scrcpy.isRunning { scrcpy.terminate() }
         if let adb = cli.findADB(), let serial = activeSerial {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: adb)
@@ -315,7 +355,7 @@ final class HongguoController: ObservableObject {
         }
     }
 
-    // MARK: - Playback & Window Controls
+    // MARK: - Controls
 
     func toggleOrientation() async {
         let next: RuntimeConfig.OrientationMode = (config.orientation == .landscape) ? .portrait : .landscape
@@ -323,7 +363,6 @@ final class HongguoController: ObservableObject {
         saveConfig()
         guard let serial = activeSerial else { return }
         await cli.setOrientation(serial: serial, mode: next)
-        appendLog("已切换方向：\(next.title)")
     }
 
     func setOrientation(_ mode: RuntimeConfig.OrientationMode) async {
@@ -331,7 +370,6 @@ final class HongguoController: ObservableObject {
         saveConfig()
         guard let serial = activeSerial else { return }
         await cli.setOrientation(serial: serial, mode: mode)
-        appendLog("方向模式：\(mode.title)")
     }
 
     func toggleAlwaysOnTop() {
@@ -340,7 +378,6 @@ final class HongguoController: ObservableObject {
         if phase == .running && config.displayMode == .pureWindow && isDisplayWindowActive {
             openOrRestartDisplayWindow()
         }
-        appendLog("窗口置顶：\(config.alwaysOnTop ? "已开启" : "已关闭")")
     }
 
     func nextEpisode() async {
@@ -366,10 +403,13 @@ final class HongguoController: ObservableObject {
     func relaunchHongguoInsideKernel() async {
         guard let serial = activeSerial else { return }
         await cli.launchHongguoApp(serial: serial)
-        if config.displayMode == .pureWindow && !isDisplayWindowActive {
-            openOrRestartDisplayWindow(serial: serial)
+        if config.displayMode == .pureWindow {
+            if !isDisplayWindowActive {
+                openOrRestartDisplayWindow(serial: serial)
+            }
+        } else {
+            focusEmulatorWindow()
         }
-        appendLog("已切回红果漫剧前台")
     }
 
     // MARK: - Official APK Check & Update
@@ -382,18 +422,13 @@ final class HongguoController: ObservableObject {
             latestOfficialRelease = release
             let latest = release.parsedVersion ?? release.filename
             if let cur = installedVersion {
-                if cur == latest {
-                    statusNote = "当前已是官网最新红果漫剧（v\(cur)）"
-                } else {
-                    statusNote = "发现官网新版红果漫剧：v\(latest)（当前 v\(cur)），可一键覆盖升级"
-                }
+                statusNote = (cur == latest) ? "已是官网最新红果漫剧（v\(cur)）" : "发现官网新版 v\(latest)（当前 v\(cur)）"
             } else {
-                statusNote = "官网最新红果漫剧：v\(latest)"
+                statusNote = "官网最新版本：v\(latest)"
             }
-            appendLog("官网最新版本检测结果：\(latest)")
+            appendLog("官网版本检查：\(latest)")
         } catch {
             statusNote = "检查官网更新失败：\(error.localizedDescription)"
-            appendLog("检查官网更新失败：\(error.localizedDescription)")
         }
     }
 
@@ -413,9 +448,7 @@ final class HongguoController: ObservableObject {
             let apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, received, total in
                 Task { @MainActor in
                     self?.phase = .downloadingAPK(fraction)
-                    let mbRec = Double(received) / 1_048_576.0
-                    let mbTot = Double(total) / 1_048_576.0
-                    self?.statusNote = String(format: "正在下载官网新版 APK：%.1f / %.1f MB", mbRec, mbTot)
+                    self?.statusNote = String(format: "正在下载官网新版：%.1f / %.1f MB", Double(received) / 1_048_576, Double(total) / 1_048_576)
                 }
             }
             refreshEnvironment()
@@ -430,30 +463,26 @@ final class HongguoController: ObservableObject {
                 try await installLocalAPK(apkURL, serial: serial)
             } else {
                 phase = .idle
-                statusNote = "已下载官网最新 APK，下次启动将自动覆盖安装"
+                statusNote = "官网新版已就绪，点击「进入红果剧场」自动升级"
             }
         } catch {
             phase = wasRunning ? .running : .error(error.localizedDescription)
-            statusNote = "官网更新失败：\(error.localizedDescription)"
-            appendLog("官网更新失败：\(error.localizedDescription)")
+            statusNote = "更新失败：\(error.localizedDescription)"
         }
     }
 
     func importAndInstallLocalAPK(_ url: URL) async {
         guard url.pathExtension.lowercased() == "apk" else {
-            statusNote = "请选择有效的 .apk 安装包文件"
+            statusNote = "请拖入有效的 .apk 安装包"
             return
         }
         do {
             let fm = FileManager.default
             try fm.createDirectory(at: RuntimeConfig.apkCacheDirectory, withIntermediateDirectories: true)
             let dest = RuntimeConfig.latestAPKFile
-            if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
-            }
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: url, to: dest)
             refreshEnvironment()
-            appendLog("已导入本地 APK：\(url.lastPathComponent)")
 
             let serial: String?
             if let current = activeSerial {
@@ -464,34 +493,30 @@ final class HongguoController: ObservableObject {
             if let serial {
                 try await installLocalAPK(dest, serial: serial)
             } else {
-                statusNote = "已导入 \(url.lastPathComponent)，启动红果漫剧时将自动安装"
+                statusNote = "已导入 \(url.lastPathComponent)，启动时自动安装"
             }
         } catch {
-            statusNote = "导入安装失败：\(error.localizedDescription)"
-            appendLog("导入安装失败：\(error.localizedDescription)")
+            statusNote = "导入失败：\(error.localizedDescription)"
         }
     }
 
     private func installLocalAPK(_ apkURL: URL, serial: String) async throws {
         phase = .installingAPK
-        statusNote = "正在覆盖安装红果漫剧（保留账号与观剧记录）..."
+        statusNote = "正在无损覆盖安装（保留账号与追剧进度）..."
         try await cli.installAPK(serial: serial, apkURL: apkURL)
-        statusNote = "正在为新版红果执行 ARM64 原生预编译优化..."
-        await cli.optimizeHongguoAOT(serial: serial)
+        statusNote = "正在进行 ARM64 原生指令优化..."
+        await cli.optimizeHongguoAOT(serial: serial, fullSpeed: false)
         installedVersion = await cli.installedHongguoVersion(serial: serial)
         await cli.launchHongguoApp(serial: serial)
         phase = .running
-        statusNote = "红果漫剧已平滑升级至 v\(installedVersion ?? "最新版")"
-        appendLog("升级完成：v\(installedVersion ?? "最新版")")
+        statusNote = "已升级至红果漫剧 v\(installedVersion ?? "最新版")"
     }
-
-    // MARK: - Keep-Awake & Resource Monitor
 
     private func startSleepAssertion() {
         guard sleepActivity == nil else { return }
         sleepActivity = ProcessInfo.processInfo.beginActivity(
             options: [.idleDisplaySleepDisabled, .userInitiated],
-            reason: "正在使用红果漫剧 macOS 专用客户端观剧"
+            reason: "正在观看红果漫剧"
         )
     }
 

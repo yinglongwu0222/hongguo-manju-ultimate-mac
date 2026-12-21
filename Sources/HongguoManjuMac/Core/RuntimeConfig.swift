@@ -1,8 +1,7 @@
 import Foundation
 
 /// Centralized configuration for 红果漫剧 macOS 专用客户端.
-/// All app identifiers, official URLs, AVD defaults, and local storage paths live here
-/// so future updates or AI-assisted maintenance only need to touch one place.
+/// Tuned specifically for Apple Silicon (M1/M2/M3/M4) maximum smoothness.
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -11,28 +10,26 @@ struct RuntimeConfig: Codable, Equatable {
     static let defaultSystemImage = "system-images;android-34;google_apis;arm64-v8a"
     static let defaultDeviceProfile = "pixel_7"
 
-    /// Official Hongguo Manju portal & official Android download redirect from yuyuedushu.com.
-    /// No proprietary APK is ever bundled in this open-source repository.
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
     enum DisplayMode: String, Codable, CaseIterable, Identifiable {
-        case pureWindow = "pure"          // Headless ARM64 kernel + Metal scrcpy window (recommended)
-        case directEmulator = "emulator"  // Direct Google Emulator GPU window (fallback)
+        case directEmulator = "emulator"  // Direct M-chip Metal GPU output (zero encode lag, recommended!)
+        case pureWindow = "pure"          // Headless kernel + lightweight scrcpy Metal window (supports always-on-top/borderless)
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
-            case .pureWindow: return "纯净 Mac 窗口（推荐）"
-            case .directEmulator: return "原生内核直显（备选）"
+            case .directEmulator: return "M 芯片 Metal 零延迟直出（极速推荐）"
+            case .pureWindow: return "极简置顶小窗模式（scrcpy 轻量桥接）"
             }
         }
 
         var subtitle: String {
             switch self {
-            case .pureWindow: return "后台运行 ARM64 内核，Metal 独立无杂项窗口，支持置顶与防息屏"
-            case .directEmulator: return "直接展示 Google 模拟器原生窗口，零编解码中转"
+            case .directEmulator: return "绕过一切视频软编码压缩，由 Apple Silicon GPU 直接合成画面，最高支持 120Hz ProMotion"
+            case .pureWindow: return "支持无边框、摸鱼置顶小窗；已自动降分辨率至 1080 长边以大幅减轻编码开销"
             }
         }
     }
@@ -54,29 +51,32 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
-        case fhd = "1080x2400"
         case hd = "720x1600"
+        case fhd = "1080x2400"
 
         var id: String { rawValue }
 
         var width: Int { self == .fhd ? 1080 : 720 }
         var height: Int { self == .fhd ? 2400 : 1600 }
         var density: Int { self == .fhd ? 420 : 320 }
-        var title: String { self == .fhd ? "1080P 高清 (1080×2400)" : "720P 省电 (720×1600)" }
+        var title: String { self == .hd ? "720×1600 极速丝滑（Retina 窗口推荐）" : "1080×2400 超清高像素" }
     }
 
-    var displayMode: DisplayMode = .pureWindow
+    var displayMode: DisplayMode = .directEmulator
     var orientation: OrientationMode = .portrait
-    var resolution: ResolutionPreset = .fhd
+    var resolution: ResolutionPreset = .hd
+    var refreshRateHz: Int = 120
     var alwaysOnTop: Bool = false
     var borderlessWindow: Bool = false
     var maxFPS: Int = 60
-    var videoBitrateMbps: Int = 16
+    var videoBitrateMbps: Int = 8
     var enableAudio: Bool = true
     var cpuCores: Int = 4
-    var ramMB: Int = 4096
-    var gpuMode: String = "host" // "host" or "auto"
-    var autoLaunchAppOnOpen: Bool = true
+    var ramMB: Int = 6144
+    var gpuMode: String = "host"
+    var disableGMSBloat: Bool = true
+    var showFloatingHUD: Bool = true
+    var autoHideMainWindowWhenRunning: Bool = true
 
     static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
