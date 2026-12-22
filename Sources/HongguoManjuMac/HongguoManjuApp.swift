@@ -24,8 +24,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    func applicationDidHide(_ notification: Notification) {
+        controller?.visibilityChanged()
+    }
+
     func applicationDidUnhide(_ notification: Notification) {
-        controller?.resumeStandbyIfNeeded()
+        controller?.visibilityChanged()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

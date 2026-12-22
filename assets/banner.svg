@@ -42,7 +42,7 @@
   <g transform="translate(60, 50)">
     <rect x="0" y="0" width="330" height="30" rx="15" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.45" stroke-width="1"/>
     <circle cx="18" cy="15" r="4.5" fill="#2ef5c8"/>
-    <text x="32" y="19.5" fill="#86efac" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="13" font-weight="600" letter-spacing="0.3">Apple Silicon · v3.5.1 · 个人免费 · 禁止商用</text>
+    <text x="32" y="19.5" fill="#86efac" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="13" font-weight="600" letter-spacing="0.3">Apple Silicon · v3.6.0 · 个人免费 · 禁止商用</text>
 
     <text x="0" y="92" fill="#f4f8f7" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.5">红果漫剧 Mac 客户端</text>
     <text x="2" y="130" fill="#2ef5c8" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="700" letter-spacing="0.2">竖屏滑动切集，横屏自动进入 Mac 全屏</text>
@@ -117,6 +117,6 @@
     <!-- 底部状态条 -->
     <rect x="16" y="222" width="348" height="28" rx="8" fill="#ffffff" fill-opacity="0.05"/>
     <circle cx="30" cy="236" r="3.5" fill="#2ef5c8"/>
-    <text x="42" y="240" fill="#b7cad0" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11" font-weight="500">1080 × 2160 画布 · Android 混音直连 · 立体声</text>
+    <text x="42" y="240" fill="#b7cad0" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11" font-weight="500">900 × 1800 画布 · Android 混音直连 · 立体声</text>
   </g>
 </svg>

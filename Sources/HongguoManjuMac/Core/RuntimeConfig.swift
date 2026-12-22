@@ -48,8 +48,8 @@ struct RuntimeConfig: Codable, Equatable {
         var title: String {
             switch self {
             case .uhd189: return "1260 × 2520 · 大屏精细"
-            case .fhd189: return "1080 × 2160 · 推荐"
-            case .hdPlus189: return "900 × 1800 · 均衡"
+            case .fhd189: return "1080 × 2160 · 高清"
+            case .hdPlus189: return "900 × 1800 · 推荐"
             case .fast189: return "720 × 1440 · 低负载"
             }
         }
@@ -88,23 +88,57 @@ struct RuntimeConfig: Codable, Equatable {
         }
     }
 
-    static var recommendedCores: Int {
-        let total = ProcessInfo.processInfo.activeProcessorCount
-        return max(4, min(8, total - 2))
+    enum BackgroundPolicy: String, Codable, CaseIterable, Identifiable {
+        case release, standby, play
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .release: return "待机，10 分钟后释放内存"
+            case .standby: return "待机并保留现场"
+            case .play: return "继续播放"
+            }
+        }
+
+        // Brief occlusion is common during Space changes and resizing.
+        func pauseDelay(hidden: Bool, minimized: Bool, visible: Bool, pauseWhenCovered: Bool) -> Duration? {
+            guard self != .play else { return nil }
+            if hidden || minimized { return .seconds(1) }
+            return pauseWhenCovered && !visible ? .seconds(5) : nil
+        }
+
+        // Explicit standby always retains the guest, even under .release.
+        func unloadDelay(automatic: Bool) -> Duration? {
+            automatic && self == .release ? .seconds(600) : nil
+        }
+    }
+
+    // One foreground application on AOSP. More vCPUs can add scheduling
+    // overhead even on a large host. Keep 60 Hz for input and animation.
+    static let recommendedCores = 2
+    static let recommendedRAM = 2560
+    static let recommendedResolution: ResolutionPreset = .hdPlus189
+
+    mutating func useRecommendedResources() {
+        resolution = Self.recommendedResolution
+        cpuCores = Self.recommendedCores
+        ramMB = Self.recommendedRAM
     }
 
     // The guest canvas is independent of the episode's streaming quality.
-    var resolution: ResolutionPreset = .fhd189
+    var resolution = RuntimeConfig.recommendedResolution
     var enableAudio: Bool = true
     var volumeBoost: Double = 1.0
     var enableCasSharpening: Bool = true
     var casStrength: Double = 0.65
     var cpuCores: Int = RuntimeConfig.recommendedCores
-    var ramMB: Int = 6144
+    var ramMB = RuntimeConfig.recommendedRAM
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
     var landscapeDisplayMode: LandscapeDisplayMode = .fitFull
+    var backgroundPolicy: BackgroundPolicy = .release
+    var pauseWhenCovered = true
     var keepAliveInDockOnClose: Bool = false
     // Earlier versions stored "true" unconditionally, even when the user
     // never chose standby. Require a deliberate opt-in under the new behavior.
@@ -118,18 +152,20 @@ struct RuntimeConfig: Codable, Equatable {
         switch size {
         case "720x1600": resolution = .fast189
         case "1080x1920": resolution = .fhd189
-        default: resolution = ResolutionPreset(rawValue: size) ?? .fhd189
+        default: resolution = ResolutionPreset(rawValue: size) ?? Self.recommendedResolution
         }
         enableAudio = try c.decodeIfPresent(Bool.self, forKey: .enableAudio) ?? true
         volumeBoost = try c.decodeIfPresent(Double.self, forKey: .volumeBoost) ?? 1.0
         enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
         casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.65
         cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? RuntimeConfig.recommendedCores
-        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 6144
+        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? Self.recommendedRAM
         gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
         autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true
         landscapeDisplayMode = try c.decodeIfPresent(LandscapeDisplayMode.self, forKey: .landscapeDisplayMode) ?? .fitFull
+        pauseWhenCovered = try c.decodeIfPresent(Bool.self, forKey: .pauseWhenCovered) ?? true
+        backgroundPolicy = try c.decodeIfPresent(BackgroundPolicy.self, forKey: .backgroundPolicy) ?? .release
         if (try c.decodeIfPresent(Int.self, forKey: .closeBehaviorVersion) ?? 0) >= 1 {
             keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? false
         }

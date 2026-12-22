@@ -15,12 +15,16 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     // nextDrawable may block for up to a second while AppKit reconfigures a
     // display. Never acquire a drawable on the event / input thread.
     private let presentationQueue = DispatchQueue(label: "dev.hongguomanju.present", qos: .userInteractive)
+    // The guest already sends notifications on change. Running an additional
+    // display link at 120 Hz wakes AppKit even while playback is paused.
+    private var canPresent = false
+    private var mainDrawScheduled = false
     private var drawQueued = false
     private var lastViewport = CGSize.zero
     private var lastSurface = CGSize.zero
 
     /// The emulator doesn't expose a fence to keep its next frame from overwriting
-    /// the mmap while the display link or GPU still needs it. Never bind that memory
+    /// the mmap while AppKit or the GPU still needs it. Never bind that memory
     /// directly. Use aligned, linear Metal buffers on Apple Silicon for fast copies.
     private final class FrameSlot {
         let texture: MTLTexture
@@ -47,6 +51,22 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 self.buffer = nil
                 self.texture = texture
             }
+        }
+
+        // An animated Android overlay can submit the same composition twice.
+        // Confirm every pixel, including the status bar and small subtitles.
+        // Readers may share a slot, but uploadLock excludes concurrent writers.
+        func matches(_ frame: MmapVideoFrame) -> Bool {
+            guard let buffer, texture.width == frame.width, texture.height == frame.height else { return false }
+            let row = frame.width * 4
+            let pixels = buffer.contents()
+            let mid = frame.height / 2
+            guard memcmp(pixels + mid * stride, frame.bytes + mid * row, row) == 0 else { return false }
+            if row == stride { return memcmp(pixels, frame.bytes, frame.byteCount) == 0 }
+            for y in 0..<frame.height where memcmp(pixels + y * stride, frame.bytes + y * row, row) != 0 {
+                return false
+            }
+            return true
         }
 
         func copy(_ frame: MmapVideoFrame) {
@@ -89,13 +109,14 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var inFlight = 0
     private var presented = 0
     private var dropped = 0
+    private var unchanged = 0
     private var texWidth: Int { latest?.texture.width ?? 0 }
     private var texHeight: Int { latest?.texture.height ?? 0 }
 
     /// Counters reset on attach. Presented includes redraws. Dropped counts
     /// invalid frames, no free slot, frames superseded before a draw and GPU failures.
-    func stats() -> (presented: Int, dropped: Int, width: Int, height: Int) {
-        textureLock.withLock { (presented, dropped, texWidth, texHeight) }
+    func stats() -> (presented: Int, dropped: Int, width: Int, height: Int, unchanged: Int) {
+        textureLock.withLock { (presented, dropped, texWidth, texHeight, unchanged) }
     }
 
     /// Android display rotation reported by SurfaceFlinger (`0`, `1` = 90° CCW, `2` = 180°, `3` = 270° CCW)
@@ -110,6 +131,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                     }
                     _androidRotation = newValue
                     forceRedraw = true
+                    scheduleDrawLocked()
                 }
             }
         }
@@ -123,6 +145,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 if _fillEntireScreen != newValue {
                     _fillEntireScreen = newValue
                     forceRedraw = true
+                    scheduleDrawLocked()
                 }
             }
         }
@@ -136,6 +159,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 if _autoCropLandscapeTo169 != newValue {
                     _autoCropLandscapeTo169 = newValue
                     forceRedraw = true
+                    scheduleDrawLocked()
                 }
             }
         }
@@ -149,6 +173,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 if abs(_sharpenStrength - newValue) > 0.001 {
                     _sharpenStrength = newValue
                     forceRedraw = true
+                    scheduleDrawLocked()
                 }
             }
         }
@@ -288,9 +313,14 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             float2 pair1 = min(left + 1.0, span);
             float2 pair2 = span - pair1;
             float2 a = (first + (pair1 - left) / pair1) * texel;
+            // If the footprint fits within a single bilinear sample, the
+            // other three contributions are exactly zero. This applies to
+            // most pixels in a Retina portrait window near native scale.
+            float3 firstPair = tex.sample(samp, a).rgb;
+            if (all(pair2 == 0.0)) { return firstPair; }
             float2 b = (first + 2.0 + max(pair2 - 1.0, 0.0) / max(pair2, 1.0)) * texel;
             float2 t = pair2 / span;
-            float3 top = mix(tex.sample(samp, a).rgb, tex.sample(samp, float2(b.x, a.y)).rgb, t.x);
+            float3 top = mix(firstPair, tex.sample(samp, float2(b.x, a.y)).rgb, t.x);
             float3 bottom = mix(tex.sample(samp, float2(a.x, b.y)).rgb, tex.sample(samp, b).rgb, t.x);
             return mix(top, bottom, t.y);
         }
@@ -391,7 +421,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let session = textureLock.withLock { generation }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let pool = (0..<3).compactMap { _ -> FrameSlot? in
+            let pool = (0..<2).compactMap { _ -> FrameSlot? in
                 let slot = FrameSlot(device: self.device, width: width, height: height)
                 if let buffer = slot?.buffer { memset(buffer.contents(), 0, buffer.length) }
                 return slot
@@ -431,7 +461,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.enableSetNeedsDisplay = false
-        view.isPaused = uploadLock.withLock { source == nil }
+        view.isPaused = true
         if let layer = view.layer as? CAMetalLayer {
             layer.displaySyncEnabled = true
             layer.allowsNextDrawableTimeout = true
@@ -442,15 +472,41 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         view.delegate = self
     }
 
-    func setDisplayLinkPaused(_ paused: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            self?.mtkView?.isPaused = paused
-            if !paused { self?.requestRedraw() }
+    func setCanvasVisible(_ visible: Bool) {
+        textureLock.withLock {
+            canPresent = visible
+            if visible {
+                forceRedraw = true
+                scheduleDrawLocked()
+            }
         }
     }
 
     func requestRedraw() {
-        textureLock.withLock { forceRedraw = true }
+        textureLock.withLock {
+            forceRedraw = true
+            scheduleDrawLocked()
+        }
+    }
+
+    // One dispatch at most. A frame arriving while waiting for a drawable or
+    // for GPU capacity is picked up by the corresponding completion below.
+    private func scheduleDrawLocked(retry: Bool = false) {
+        guard canPresent, !mainDrawScheduled, !drawQueued, needsDrawLocked else { return }
+        mainDrawScheduled = true
+        let tick = { @MainActor @Sendable [weak self] in
+            guard let self else { return }
+            let visible = self.textureLock.withLock {
+                self.mainDrawScheduled = false
+                return self.canPresent
+            }
+            if visible, let view = self.mtkView { self.draw(in: view) }
+        }
+        if retry {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50), execute: tick)
+        } else {
+            DispatchQueue.main.async(execute: tick)
+        }
     }
 
     /// Only queried while opening the guest app. Sample the shared snapshot,
@@ -517,6 +573,22 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
     }
 
+    // A cut to black can be the final packet before a pause. A single
+    // deadline replaces display-link polling, including extended transitions.
+    private func scheduleBlackFrameLocked() {
+        let session = generation
+        let delay = max(0, transitionDeadline - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.textureLock.withLock {
+                guard self.generation == session, self.deferredBlank != nil else { return }
+                self.releaseExpiredTransitionLocked()
+                if self.deferredBlank != nil { self.scheduleBlackFrameLocked() }
+                else { self.scheduleDrawLocked() }
+            }
+        }
+    }
+
     func attachMmap(pointer: UnsafeMutableRawPointer, length: Int) {
         uploadLock.withLock {
             if source != nil { slots.removeAll() }
@@ -529,9 +601,9 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 pending = false
                 presented = 0
                 dropped = 0
+                unchanged = 0
                 inFlight = 0
             }
-            setDisplayLinkPaused(false)
         }
     }
 
@@ -549,7 +621,6 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 pending = false
                 inFlight = 0
             }
-            setDisplayLinkPaused(true)
         }
     }
 
@@ -567,10 +638,15 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             }
             // The currently displayed slot remains available for redraw even if
             // the next upload is still in progress. Never modify a GPU reader.
-            let (candidate, checkBlank) = textureLock.withLock {
+            let (candidate, checkBlank, previous) = textureLock.withLock {
                 releaseExpiredTransitionLocked()
                 let slot = slots.first { $0 !== latest && $0 !== deferredBlank && $0.readers == 0 }
-                return (slot, transitionDeadline > 0 && latest != nil)
+                let previous = !pending && transitionDeadline == 0 && heldRotation == nil ? latest : nil
+                return (slot, transitionDeadline > 0 && latest != nil, previous)
+            }
+            if previous?.matches(frame) == true {
+                textureLock.withLock { unchanged += 1 }
+                return
             }
             let blank = checkBlank && Self.isSurfaceClear(frame)
             if blank, textureLock.withLock({ deferredBlank != nil }) { return }
@@ -588,12 +664,14 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             textureLock.withLock {
                 if blank && transitionDeadline > CACurrentMediaTime() {
                     deferredBlank = slot
+                    scheduleBlackFrameLocked()
                     return
                 }
                 if deferredBlank != nil || heldRotation != nil { resetTransitionLocked() }
                 if pending { dropped += 1 }
                 latest = slot
                 pending = true
+                scheduleDrawLocked()
             }
         }
     }
@@ -755,11 +833,17 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             return generation
         }
         guard let session else { return }
-        // Coalesce display ticks during a resize. The queue holds only one
+        // Coalesce arrivals during a resize. The queue holds only one
         // pending request, with no view or AppKit access on the worker.
         presentationQueue.async { [weak self] in
             guard let self else { return }
-            defer { self.textureLock.withLock { self.drawQueued = false } }
+            var submitted = false
+            defer {
+                self.textureLock.withLock {
+                    self.drawQueued = false
+                    self.scheduleDrawLocked(retry: !submitted)
+                }
+            }
             autoreleasepool {
                 guard let drawable = layer.nextDrawable() else { return }
                 let pass = MTLRenderPassDescriptor()
@@ -767,7 +851,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 pass.colorAttachments[0].loadAction = .clear
                 pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
                 pass.colorAttachments[0].storeAction = .store
-                self.render(to: pass, presenting: drawable, viewport: viewport, session: session)
+                submitted = self.render(to: pass, presenting: drawable, viewport: viewport, session: session) != nil
             }
         }
     }
@@ -832,6 +916,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                     self.dropped += 1
                     self.forceRedraw = true
                 }
+                self.scheduleDrawLocked(retry: command.status == .error)
             }
         }
         if let drawable {
@@ -840,7 +925,10 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 self.textureLock.withLock {
                     guard self.generation == session else { return }
                     if frame.presentedTime > 0 { self.presented += 1 }
-                    else { self.forceRedraw = true }
+                    else {
+                        self.forceRedraw = true
+                        self.scheduleDrawLocked(retry: true)
+                    }
                 }
             }
             cmd.present(drawable)
@@ -956,6 +1044,7 @@ final class InteractiveMetalView: MTKView, NSTextInputClient {
         resizeFallback?.cancel()
         isSwitchingSpace = false
         guard let win = window else {
+            frameRenderer?.setCanvasVisible(false)
             discardComposition()
             releaseAllActiveTouches()
             return
@@ -985,8 +1074,18 @@ final class InteractiveMetalView: MTKView, NSTextInputClient {
         windowObservers.append(center.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main
         ) { [weak self] _ in
-            self?.frameRenderer?.requestRedraw()
+            self?.updateVisibility()
         })
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        frameRenderer?.setCanvasVisible(isSwitchingSpace || window?.occlusionState.contains(.visible) == true)
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateVisibility()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -996,15 +1095,13 @@ final class InteractiveMetalView: MTKView, NSTextInputClient {
 
     private func refreshScreen() {
         guard let win = window else { return }
-        let fps = win.screen?.maximumFramesPerSecond ?? 60
-        let refreshRate = fps > 0 ? fps : 60
-        if preferredFramesPerSecond != refreshRate { preferredFramesPerSecond = refreshRate }
         if layer?.contentsScale != win.backingScaleFactor { layer?.contentsScale = win.backingScaleFactor }
         refreshDrawableSize(native: true)
     }
 
     private func beginWindowTransition() {
         isSwitchingSpace = true
+        updateVisibility()
         resizeFallback?.cancel()
         let fallback = DispatchWorkItem { [weak self] in self?.finishWindowTransition() }
         resizeFallback = fallback
@@ -1017,6 +1114,7 @@ final class InteractiveMetalView: MTKView, NSTextInputClient {
         resizeFallback?.cancel()
         resizeFallback = nil
         isSwitchingSpace = false
+        updateVisibility()
         refreshScreen()
     }
 
