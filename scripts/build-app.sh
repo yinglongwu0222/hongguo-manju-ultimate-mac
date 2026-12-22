@@ -25,7 +25,7 @@ fi
 echo "==> [2/4] Generating macOS AppIcon.icns..."
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 mkdir -p "$DIST_DIR"
-if [[ -f "$OFFICIAL_ICON_CACHE" ]]; then
+if [[ "${PUBLIC_RELEASE:-0}" != "1" && -f "$OFFICIAL_ICON_CACHE" ]]; then
   swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR" "$OFFICIAL_ICON_CACHE"
 else
   swift "$ROOT_DIR/scripts/generate-icon.swift" "$ICONSET_DIR"

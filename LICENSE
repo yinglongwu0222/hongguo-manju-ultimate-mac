@@ -1,21 +1,29 @@
-MIT License
+# 红果漫剧 macOS 终极客户端 — 开源非商用许可协议
 
-Copyright (c) 2026 HongguoManjuMac Contributors
+版权所有 (c) 2026 yinglongwu0222
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+## 一、允许的使用范围（个人免费 · 开源共享）
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+本协议特此向任何获取本软件源代码、构建脚本及相关文档（以下简称「本软件」）的个人**免费授予**以下权利，前提是仅限用于**个人观剧、学习研究、技术交流等非商业用途**：
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1. **免费使用与学习**：可以在个人 Apple Silicon Mac 上免费安装、编译、运行、阅读和研究本软件的全部源代码；
+2. **修改与复刻（Fork）**：可以基于本软件进行个人定制、修改、提交改进建议，或以非商业形式公开分享衍生版本；
+3. **署名与同协议共享**：任何完整或部分复制、转载及二次分发行为，必须保留上述版权声明、本许可协议全文，以及原项目开源仓库链接（`https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac`），且衍生作品须继续遵循本非商用开源协议。
+
+## 二、严禁的商业行为（绝对不可商用）
+
+未经版权所有者事先书面许可，**严禁**以任何直接或间接方式将本软件或其修改版本用于任何**商业目的或营利活动**，包括但不限于：
+
+- 在任何平台（如闲鱼、淘宝、拼多多、小红书、微信群、知识星球、付费网盘、资源站等）倒卖、有偿提供本客户端、安装包、整合包或所谓“代安装/远程部署教程”牟利；
+- 将本软件封装、集成进收费软件、收费聚合器或任何商业化工具与服务中；
+- 将本软件放入付费社群、付费课程、会员专区、强制关注/引流变现渠道中进行二次分发；
+- 利用本软件批量抓取、录屏倒卖或非法传播第三方版权影视/漫剧内容；
+- 删除、隐藏或篡改原作者署名、非商用协议声明或原项目仓库地址。
+
+如有授权咨询需求，请通过 GitHub 主页（`https://github.com/yinglongwu0222`）联系作者。
+
+## 三、合规与免责声明
+
+1. **无内置第三方内容与安装包**：本开源仓库仅包含原生 macOS 客户端壳体源码与环境编排脚本，**不包含、不托管、不分发**任何红果漫剧 APK 安装包、官方受版权保护图标或 Google 闭源系统镜像。运行所需的官方原版 APK 均由用户本机从官方渠道自行拉取或导入。
+2. **不逆向、不破解**：本软件仅在本地官方虚拟运行环境中运行未修改的红果漫剧官方原版 APK，不逆向私有接口、不破解 DRM、不绕过会员或广告机制。
+3. **责任限制**：本软件按「现状」免费开源提供，不附带任何明示或暗示的担保。在任何情况下，作者或版权所有者均不对因使用或无法使用本软件所引起的任何直接、间接、附带或惩罚性损害承担任何法律责任。使用者应自行遵守目标平台的服务条款及所在地区的法律法规。

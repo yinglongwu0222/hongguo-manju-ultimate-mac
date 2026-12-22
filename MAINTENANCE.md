@@ -17,8 +17,8 @@
 ## 给 AI 的标准升级提示词
 
 ```text
-请升级 HongguoManjuMac（v2.0 Direct Metal 零拷贝单窗口原生版）：
+请升级 hongguo-manju-ultimate-mac（v3.2 ProMotion 120Hz 零拷贝 Metal 单窗口原生版）：
 1. 变更现象/报错：<粘贴运行日志或上游更新说明>
-2. 约束：保持单窗口原生 macOS 体验、零拷贝 Metal MMAP 显存直出与零第三方 Swift 依赖，优先只在对应适配文件内修改，绝对不动用户 AVD userdata 账户数据。
+2. 约束：保持单窗口原生 macOS 体验、统一内存零拷贝 Metal 直出与零第三方 Swift 依赖，优先只在对应适配文件内修改，绝对不动用户 AVD userdata 账户数据。
 3. 改完执行 `make install` 验证零警告编译并安装到 `/Applications/红果漫剧.app`。
 ```

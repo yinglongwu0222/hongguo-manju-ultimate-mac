@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="红果漫剧 macOS 终极客户端">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090c10"/>
+      <stop offset="52%" stop-color="#0e191c"/>
+      <stop offset="100%" stop-color="#080b10"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="16%" cy="20%" r="52%">
+      <stop offset="0%" stop-color="#00f2c3" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#00f2c3" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="85%" cy="76%" r="50%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2ef5c8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.025"/>
+    </linearGradient>
+    <linearGradient id="screenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#12272c"/>
+      <stop offset="55%" stop-color="#0c151b"/>
+      <stop offset="100%" stop-color="#171225"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#10b981" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- 背景与科技微网格 -->
+  <rect width="1200" height="360" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#grid)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#glow1)"/>
+  <rect width="1200" height="360" rx="22" fill="url(#glow2)"/>
+  <rect x="1" y="1" width="1198" height="358" rx="21" fill="none" stroke="#10b981" stroke-opacity="0.26" stroke-width="1.5"/>
+
+  <!-- 左侧核心信息区 -->
+  <g transform="translate(60, 50)">
+    <rect x="0" y="0" width="346" height="30" rx="15" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.45" stroke-width="1"/>
+    <circle cx="18" cy="15" r="4.5" fill="#2ef5c8"/>
+    <text x="32" y="19.5" fill="#86efac" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="13" font-weight="600" letter-spacing="0.3">Apple Silicon 专版 · v3.2.0 · 免费开源 · 禁止商用</text>
+
+    <text x="0" y="92" fill="#f4f8f7" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.5">红果漫剧 macOS 终极客户端</text>
+    <text x="2" y="130" fill="#2ef5c8" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="700" letter-spacing="0.2">专为 M 芯片 Mac 打造的 ProMotion 120Hz 零拷贝 Metal 观剧神器</text>
+
+    <text x="0" y="168" fill="#a7b6be" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="15.5" font-weight="500">统一内存零拷贝直出 · CAS 动漫锐化 · YouTube 响度对齐 · 真原生全屏 · 永久保登录</text>
+
+    <g transform="translate(0, 198)" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="13.5" font-weight="600">
+      <rect x="0" y="0" width="142" height="34" rx="10" fill="url(#cardBg)" stroke="#ffffff" stroke-opacity="0.14"/>
+      <text x="71" y="21.5" text-anchor="middle" fill="#e6f5ef">零拷贝 Metal 渲染</text>
+
+      <rect x="154" y="0" width="138" height="34" rx="10" fill="url(#cardBg)" stroke="#ffffff" stroke-opacity="0.14"/>
+      <text x="223" y="21.5" text-anchor="middle" fill="#e6f5ef">CAS 动漫锐化</text>
+
+      <rect x="304" y="0" width="148" height="34" rx="10" fill="url(#cardBg)" stroke="#ffffff" stroke-opacity="0.14"/>
+      <text x="378" y="21.5" text-anchor="middle" fill="#e6f5ef">真原生全屏 + 选集</text>
+
+      <rect x="464" y="0" width="144" height="34" rx="10" fill="url(#cardBg)" stroke="#ffffff" stroke-opacity="0.14"/>
+      <text x="536" y="21.5" text-anchor="middle" fill="#e6f5ef">0.1秒待机 · 保登录</text>
+    </g>
+
+    <text x="2" y="264" fill="#6f848c" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="13" font-weight="500">零第三方 Swift 依赖 · 纯原生 SwiftUI + MetalKit + gRPC · 官网 APK 一键无损更新 · 永不退回安卓桌面</text>
+  </g>
+
+  <!-- 右侧原生 macOS 剧场窗口示意卡片 -->
+  <g transform="translate(760, 44)">
+    <!-- 阴影底座 -->
+    <rect x="10" y="14" width="380" height="264" rx="18" fill="#000000" fill-opacity="0.48"/>
+    <!-- 窗口主体 -->
+    <rect x="0" y="0" width="380" height="264" rx="16" fill="url(#screenGrad)" stroke="#2ef5c8" stroke-opacity="0.35" stroke-width="1.2"/>
+    <!-- macOS 红黄绿交通灯 -->
+    <circle cx="22" cy="18" r="5" fill="#ff5f57"/>
+    <circle cx="38" cy="18" r="5" fill="#febc2e"/>
+    <circle cx="54" cy="18" r="5" fill="#28c840"/>
+    <text x="190" y="22" text-anchor="middle" fill="#9fb2ba" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12" font-weight="600">红果漫剧 · Metal Direct</text>
+
+    <!-- 左侧 16:9 播放区 -->
+    <rect x="16" y="38" width="234" height="172" rx="10" fill="#091015" stroke="#ffffff" stroke-opacity="0.1"/>
+    <!-- 播放键图标 -->
+    <circle cx="133" cy="118" r="28" fill="url(#accent)" fill-opacity="0.2" stroke="#2ef5c8" stroke-opacity="0.6" stroke-width="1.5"/>
+    <polygon points="125,105 125,131 148,118" fill="#2ef5c8"/>
+    <text x="133" y="168" text-anchor="middle" fill="#d8ece6" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="12" font-weight="600">ProMotion 120Hz · CAS 锐化</text>
+    <text x="133" y="188" text-anchor="middle" fill="#7c969f" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11">零 H.264 压缩模糊 · -14 LUFS</text>
+
+    <!-- 右侧 4 列选集示意（强调零裁切） -->
+    <rect x="260" y="38" width="104" height="172" rx="10" fill="#121a20" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="312" y="56" text-anchor="middle" fill="#e5f2ee" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11.5" font-weight="700">选集 · 4列完整</text>
+    <g transform="translate(268, 66)" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" font-weight="600">
+      <rect x="0" y="0" width="19" height="19" rx="4" fill="#1e2b33"/><text x="9.5" y="13" text-anchor="middle" fill="#c6d6dc">1</text>
+      <rect x="23" y="0" width="19" height="19" rx="4" fill="#1e2b33"/><text x="32.5" y="13" text-anchor="middle" fill="#c6d6dc">2</text>
+      <rect x="46" y="0" width="19" height="19" rx="4" fill="#10b981" fill-opacity="0.35" stroke="#2ef5c8" stroke-width="0.9"/><text x="55.5" y="13" text-anchor="middle" fill="#2ef5c8">3</text>
+      <rect x="69" y="0" width="19" height="19" rx="4" fill="#1e2b33"/><text x="78.5" y="13" text-anchor="middle" fill="#c6d6dc">4</text>
+
+      <rect x="0" y="25" width="19" height="19" rx="4" fill="#1e2b33"/><text x="9.5" y="38" text-anchor="middle" fill="#c6d6dc">5</text>
+      <rect x="23" y="25" width="19" height="19" rx="4" fill="#1e2b33"/><text x="32.5" y="38" text-anchor="middle" fill="#c6d6dc">6</text>
+      <rect x="46" y="25" width="19" height="19" rx="4" fill="#1e2b33"/><text x="55.5" y="38" text-anchor="middle" fill="#c6d6dc">7</text>
+      <rect x="69" y="25" width="19" height="19" rx="4" fill="#1e2b33"/><text x="78.5" y="38" text-anchor="middle" fill="#c6d6dc">8</text>
+
+      <rect x="0" y="50" width="19" height="19" rx="4" fill="#1e2b33"/><text x="9.5" y="63" text-anchor="middle" fill="#c6d6dc">9</text>
+      <rect x="23" y="50" width="19" height="19" rx="4" fill="#1e2b33"/><text x="32.5" y="63" text-anchor="middle" fill="#c6d6dc">10</text>
+      <rect x="46" y="50" width="19" height="19" rx="4" fill="#1e2b33"/><text x="55.5" y="63" text-anchor="middle" fill="#c6d6dc">11</text>
+      <rect x="69" y="50" width="19" height="19" rx="4" fill="#1e2b33"/><text x="78.5" y="63" text-anchor="middle" fill="#c6d6dc">12</text>
+
+      <rect x="0" y="75" width="19" height="19" rx="4" fill="#1e2b33"/><text x="9.5" y="88" text-anchor="middle" fill="#c6d6dc">13</text>
+      <rect x="23" y="75" width="19" height="19" rx="4" fill="#1e2b33"/><text x="32.5" y="88" text-anchor="middle" fill="#c6d6dc">14</text>
+      <rect x="46" y="75" width="19" height="19" rx="4" fill="#1e2b33"/><text x="55.5" y="88" text-anchor="middle" fill="#c6d6dc">15</text>
+      <rect x="69" y="75" width="19" height="19" rx="4" fill="#1e2b33"/><text x="78.5" y="88" text-anchor="middle" fill="#c6d6dc">16</text>
+
+      <rect x="0" y="100" width="88" height="22" rx="6" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.4"/>
+      <text x="44" y="114.5" text-anchor="middle" fill="#86efac" font-size="9.5">触控板竖滑锁轴</text>
+    </g>
+
+    <!-- 底部状态条 -->
+    <rect x="16" y="222" width="348" height="28" rx="8" fill="#ffffff" fill-opacity="0.05"/>
+    <circle cx="30" cy="236" r="3.5" fill="#2ef5c8"/>
+    <text x="42" y="240" fill="#b7cad0" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="11" font-weight="500">M1 / M2 / M3 / M4 原生 ARM64 · 壳体占用 ~3% CPU / 70MB</text>
+  </g>
+</svg>
