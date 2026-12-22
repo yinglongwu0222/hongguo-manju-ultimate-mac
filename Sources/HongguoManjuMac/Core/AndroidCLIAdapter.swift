@@ -170,38 +170,17 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
     // MARK: - Safe Async Process Execution
 
-    private final class ProcessCaptureBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var finished = false
-        private var stdoutData = Data()
-        private var stderrData = Data()
+    // One reader per descriptor. A termination handler racing a readability
+    // callback could consume the last short reply (e.g. "adb forward tcp:0").
+    // Both streams are drained concurrently, then joined with process exit.
+    private final class CommandStream: @unchecked Sendable {
+        let pipe = Pipe()
+        private(set) var text = ""
 
-        func appendStdout(_ data: Data) {
-            lock.lock(); stdoutData.append(data); lock.unlock()
-        }
-
-        func appendStderr(_ data: Data) {
-            lock.lock(); stderrData.append(data); lock.unlock()
-        }
-
-        func isFinished() -> Bool {
-            lock.lock(); defer { lock.unlock() }; return finished
-        }
-
-        func markFinishedAndCollect(remainingOut: Data, remainingErr: Data) -> (shouldResume: Bool, stdout: String, stderr: String) {
-            lock.lock(); defer { lock.unlock() }
-            stdoutData.append(remainingOut)
-            stderrData.append(remainingErr)
-            let shouldResume = !finished
-            finished = true
-            return (shouldResume, String(data: stdoutData, encoding: .utf8) ?? "", String(data: stderrData, encoding: .utf8) ?? "")
-        }
-
-        func markFinished() -> Bool {
-            lock.lock(); defer { lock.unlock() }
-            let shouldResume = !finished
-            finished = true
-            return shouldResume
+        func drain(in group: DispatchGroup) {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) { [self] in
+                text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            }
         }
     }
 
@@ -217,55 +196,47 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             process.arguments = arguments
             process.environment = buildEnvironment()
 
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
-            process.standardError = stderrPipe
+            let output = CommandStream()
+            let errors = CommandStream()
+            let input = stdinText.map { _ in Pipe() }
+            process.standardOutput = output.pipe
+            process.standardError = errors.pipe
+            if let input { process.standardInput = input }
+            else { process.standardInput = FileHandle.nullDevice }
 
-            if let stdinText {
-                let stdinPipe = Pipe()
-                process.standardInput = stdinPipe
-                if let data = stdinText.data(using: .utf8) {
-                    stdinPipe.fileHandleForWriting.write(data)
-                }
-                try? stdinPipe.fileHandleForWriting.close()
-            }
-
-            let box = ProcessCaptureBox()
-            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if !data.isEmpty { box.appendStdout(data) }
-            }
-            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if !data.isEmpty { box.appendStderr(data) }
-            }
-
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+            let group = DispatchGroup()
+            let timer = DispatchSource.makeTimerSource(queue: .global())
             timer.schedule(deadline: .now() + timeoutSeconds)
             timer.setEventHandler {
-                if !box.isFinished() && process.isRunning { process.terminate() }
+                if process.isRunning { process.terminate() }
             }
             timer.resume()
-
-            process.terminationHandler = { proc in
+            group.enter()
+            process.terminationHandler = { _ in
                 timer.cancel()
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-
-                let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let remainingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                let collected = box.markFinishedAndCollect(remainingOut: remainingOut, remainingErr: remainingErr)
-                if collected.shouldResume {
-                    continuation.resume(returning: CommandResult(exitCode: proc.terminationStatus, stdout: collected.stdout, stderr: collected.stderr))
-                }
+                group.leave()
             }
-
             do {
                 try process.run()
             } catch {
                 timer.cancel()
-                if box.markFinished() { continuation.resume(throwing: error) }
+                group.leave()
+                continuation.resume(throwing: error)
+                return
+            }
+            output.drain(in: group)
+            errors.drain(in: group)
+            if let input, let stdinText {
+                DispatchQueue.global().async {
+                    let handle = input.fileHandleForWriting
+                    try? handle.write(contentsOf: Data(stdinText.utf8))
+                    try? handle.close()
+                }
+            }
+            group.notify(queue: .global(qos: .userInitiated)) {
+                continuation.resume(returning: CommandResult(
+                    exitCode: process.terminationStatus, stdout: output.text, stderr: errors.text
+                ))
             }
         }
     }
@@ -355,11 +326,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
     }
 
-    /// Applies clean, rock-solid Apple Silicon tuning on Pure AOSP Android 15:
-    /// - Zero Google Play Services bloat / zero popups
-    /// - Clean flat edge-to-edge screen (no camera punch-hole cutout or Pixel bezel)
-    /// - 4 performance cores + 6GB RAM (zero zRAM swap thrashing)
-    /// - Stable host Metal GPU acceleration (avoids experimental asg/Vulkan deadlocks)
+    /// Keep the dedicated AOSP device's hardware settings in sync with the selected preset.
     func applyAVDConfig(config: RuntimeConfig) throws {
         let avdConfigURL = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
         guard fm.fileExists(atPath: avdConfigURL.path) else { return }
@@ -410,30 +377,45 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             outputLines.append("\(key)=\(val)")
         }
         let newContent = outputLines.joined(separator: "\n") + "\n"
-        // If hardware specs (cores/RAM/resolution) changed, remove stale snapshot so QEMU never hangs offline trying to restore mismatched hardware state
+        // We launch with -no-snapshot, so even after a hardware change there is no
+        // reason to delete the user's saved snapshots or any other AVD data.
         if newContent != existing {
-            let snapshotsDir = RuntimeConfig.avdDirectory.appendingPathComponent("snapshots")
-            try? fm.removeItem(at: snapshotsDir)
             try newContent.write(to: avdConfigURL, atomically: true, encoding: .utf8)
         }
     }
 
     // MARK: - Emulator & Display Process Management
 
+    /// A serial is assigned at boot and can be reused by an unrelated AVD.
+    /// Verify the console's AVD name before sending any guest commands.
     func activeEmulatorSerial() async -> String? {
         guard let adb = findADB() else { return nil }
-        guard let res = try? await run(executable: adb, arguments: ["devices"], timeoutSeconds: 8) else { return nil }
+        guard let res = try? await run(executable: adb, arguments: ["devices"], timeoutSeconds: 8),
+              res.isSuccess else { return nil }
         for line in res.stdout.components(separatedBy: .newlines) {
-            let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
-            if parts.count >= 2, parts[0].hasPrefix("emulator-"), parts[1] == "device" {
-                return String(parts[0])
-            }
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count >= 2, parts[0].hasPrefix("emulator-"), parts[1] == "device" else { continue }
+            let serial = String(parts[0])
+            if await isDedicatedEmulator(serial: serial, adb: adb) { return serial }
         }
         return nil
     }
 
-    /// Spawns Pure AOSP 14 completely silently in the background (`-no-window`), wrapped in `/usr/bin/caffeinate -i -m -s`
-    /// so macOS NEVER throttles headless `qemu-system-aarch64-headless` with App Nap after 45 seconds!
+    private func isDedicatedEmulator(serial: String, adb: String) async -> Bool {
+        guard let name = try? await run(
+            executable: adb,
+            arguments: ["-s", serial, "emu", "avd", "name"],
+            timeoutSeconds: 3
+        ), name.isSuccess else { return false }
+        return Self.isDedicatedAVD(name.stdout)
+    }
+
+    static func isDedicatedAVD(_ consoleReply: String) -> Bool {
+        let name = consoleReply.split(whereSeparator: \.isNewline).first
+        return name?.trimmingCharacters(in: .whitespaces) == RuntimeConfig.defaultAVDName
+    }
+
+    /// HongguoController holds the macOS activity assertion only while viewing.
     func spawnHeadlessEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let emulator = findEmulator() else {
             throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator。"])
@@ -444,6 +426,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         let emuArgs = [
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-window",
+            "-no-audio", // Never mix host QEMU playback with the client.
             "-no-boot-anim",
             "-no-snapshot",
             "-gpu", config.gpuMode,
@@ -453,13 +436,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-netdelay", "none",
             "-netspeed", "full"
         ]
-        if fm.isExecutableFile(atPath: "/usr/bin/caffeinate") {
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-            proc.arguments = ["-i", "-m", "-s", emulator] + emuArgs
-        } else {
-            proc.executableURL = URL(fileURLWithPath: emulator)
-            proc.arguments = emuArgs
-        }
+        proc.executableURL = URL(fileURLWithPath: emulator)
+        proc.arguments = emuArgs
         _ = coldBoot
         proc.environment = buildEnvironment()
 
@@ -479,7 +457,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
     /// Exact regex pattern matching ONLY the live QEMU binary for this AVD (bracket `[q]` prevents pgrep/pkill ever matching itself).
     private var qemuProcessPattern: String {
-        "[q]emu-system-aarch64-headless.*-avd \(RuntimeConfig.defaultAVDName)"
+        let name = NSRegularExpression.escapedPattern(for: RuntimeConfig.defaultAVDName)
+        return #"^([^[:space:]]*/)?[q]emu-system-aarch64-headless([[:space:]].*)?[[:space:]]+-avd[[:space:]]+\#(name)([[:space:]]|$)"#
     }
 
     func isAVDQemuRunning() async -> Bool {
@@ -499,10 +478,14 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         }
 
         // If still stuck/orphaned (e.g. user quit mid-boot or emulator hung offline), terminate cleanly
-        if await isAVDQemuRunning() {
-            if let adb = findADB() {
-                _ = try? await run(executable: adb, arguments: ["-s", "emulator-5554", "emu", "kill"], timeoutSeconds: 4)
+        if await isAVDQemuRunning(), let serial = await activeEmulatorSerial(), let adb = findADB() {
+            _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "kill"], timeoutSeconds: 4)
+            for _ in 0..<6 {
+                if !(await isAVDQemuRunning()) { break }
+                try? await Task.sleep(nanoseconds: 400_000_000)
             }
+        }
+        if await isAVDQemuRunning() {
             _ = try? await run(executable: "/usr/bin/pkill", arguments: ["-TERM", "-f", qemuProcessPattern], timeoutSeconds: 4)
             for _ in 0..<6 {
                 try? await Task.sleep(nanoseconds: 400_000_000)
@@ -576,7 +559,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         _ = try? await run(executable: adb, arguments: ["start-server"], timeoutSeconds: 10)
 
         let startTime = Date()
-        var restartedAdbServer = false
 
         while true {
             let elapsed = Int(Date().timeIntervalSince(startTime))
@@ -604,12 +586,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
                 }
             } else {
                 onTick?(elapsed, false)
-                // Self-heal stuck adb daemon if device hasn't appeared after 18s
-                if elapsed >= 18 && !restartedAdbServer {
-                    restartedAdbServer = true
-                    _ = try? await run(executable: adb, arguments: ["kill-server"], timeoutSeconds: 5)
-                    _ = try? await run(executable: adb, arguments: ["start-server"], timeoutSeconds: 8)
-                }
             }
 
             try await Task.sleep(nanoseconds: 500_000_000)
@@ -631,57 +607,93 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         pm disable-user --user 0 com.android.quicksearchbox >/dev/null 2>&1 || true
         """
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
-        await ensureMaxGuestMediaVolume(serial: serial)
     }
 
-    /// Ensures Android `STREAM_MUSIC` is locked to 15/15 (100% full scale) so macOS system volume controls 100% of loudness.
-    /// Fixes the default AOSP 5/15 (-44 dBFS) quiet audio bug (+35 dB louder, zero double attenuation!).
-    func ensureMaxGuestMediaVolume(serial: String) async {
-        guard let adb = findADB() else { return }
-        let script = """
-        cur=$(dumpsys audio | awk '/^- STREAM_MUSIC:/{f=1} f && /streamVolume:/{sub(/.*streamVolume:/,""); print $1; exit}')
-        if [ "${cur:-0}" -lt 15 ]; then
-            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-                input keyevent 24
-            done
-        fi
-        """
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 12)
+    /// Some AOSP images accept the media_session command without changing the
+    /// active speaker stream. Check the actual level before sending any keys.
+    @discardableResult
+    func ensureMaxGuestMediaVolume(serial: String) async -> Bool {
+        guard let adb = findADB() else { return false }
+        let target = 15
+        func shell(_ command: String) async -> Int? {
+            guard let res = try? await run(
+                executable: adb,
+                arguments: ["-s", serial, "shell", command],
+                timeoutSeconds: 4
+            ), res.isSuccess else { return nil }
+            return Self.musicVolume(in: res.stdout)
+        }
+
+        let reported = await shell("cmd media_session volume --stream 3 --set \(target) --get")
+        if reported == target { return true }
+
+        let inspectMusic = "dumpsys audio | grep -A 8 '^- STREAM_MUSIC:'"
+        guard let current = await shell(inspectMusic) ?? reported, (0...target).contains(current) else {
+            return false
+        }
+        if current == target { return true }
+
+        // Send only the missing volume-up events in one input process.
+        let keys = Array(repeating: "24", count: target - current)
+        guard let result = try? await run(
+            executable: adb,
+            arguments: ["-s", serial, "shell", "input", "keyevent"] + keys,
+            timeoutSeconds: 5
+        ), result.isSuccess else { return false }
+        return await shell(inspectMusic) == target
     }
 
-    /// Queries top focused activity, active modal window count, and current display rotation in one fast ADB roundtrip (~15ms).
-    /// Powers BOTH our Kiosk Guard (never drops to Android Google desktop!) AND automatic macOS Full Screen!
-    func queryDisplayAndFocusState(serial: String) async -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
-        guard let adb = findADB() else { return nil }
-        let cmd = "dumpsys window displays | grep -m1 'mCurrentRotation='; dumpsys window | grep -m1 'mCurrentFocus='; echo \"HG_WINS=$(dumpsys window windows | grep -c 'WindowStateAnimator.*com.kylin.read/')\""
-        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 4),
-              res.isSuccess else { return nil }
-
-        var rot = 0
-        var isHongguo = true
-        var isMainActivityFocus = false
-        var hongguoWindowCount = 1
-        for line in res.stdout.components(separatedBy: .newlines) {
-            if line.contains("mCurrentRotation=") {
-                if line.contains("ROTATION_90") { rot = 1 }
-                else if line.contains("ROTATION_180") { rot = 2 }
-                else if line.contains("ROTATION_270") { rot = 3 }
-                else { rot = 0 }
-            } else if line.contains("mCurrentFocus=") {
-                if line.contains("com.kylin.read") {
-                    isHongguo = true
-                    isMainActivityFocus = line.contains("MainFragmentActivity")
-                } else if line.contains("Launcher") || line.contains("FallbackHome") || line.contains("com.android.launcher") {
-                    isHongguo = false
-                    isMainActivityFocus = false
-                }
-            } else if line.hasPrefix("HG_WINS=") {
-                hongguoWindowCount = Int(line.dropFirst("HG_WINS=".count).trimmingCharacters(in: .whitespaces)) ?? 1
+    static func musicVolume(in output: String) -> Int? {
+        for line in output.lowercased().split(whereSeparator: \.isNewline) {
+            for label in ["volume is ", "streamvolume:"] {
+                guard let range = line.range(of: label) else { continue }
+                let value = line[range.upperBound...].drop(while: \.isWhitespace).prefix(while: \.isNumber)
+                if let level = Int(value) { return level }
             }
         }
-        // Only treat as bare root home feed when NO in-app modal/comment/login dialog is stacked on top of MainFragmentActivity!
-        let isRootHome = isMainActivityFocus && hongguoWindowCount <= 1
-        return (isHongguo, isRootHome, rot)
+        return nil
+    }
+
+    /// Take one WindowManager snapshot so focus, rotation and modal windows
+    /// describe the same frame and we avoid three separate system dumps.
+    func queryDisplayAndFocusState(serial: String) async -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
+        guard let adb = findADB() else { return nil }
+        let cmd = "dumpsys window | grep -E 'mCurrentRotation=|mCurrentFocus=|WindowStateAnimator.*com[.]kylin[.]read/'"
+        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 4),
+              res.isSuccess else { return nil }
+        return Self.displayAndFocusState(in: res.stdout)
+    }
+
+    static func displayAndFocusState(in output: String) -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
+        var rotation: Int?
+        var focus: String?
+        var windowCount = 0
+        for line in output.split(whereSeparator: \.isNewline) {
+            if rotation == nil, let marker = line.range(of: "mCurrentRotation=") {
+                switch line[marker.upperBound...].prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }) {
+                case "ROTATION_0", "0": rotation = 0
+                case "ROTATION_90", "1": rotation = 1
+                case "ROTATION_180", "2": rotation = 2
+                case "ROTATION_270", "3": rotation = 3
+                default: return nil
+                }
+            } else if focus == nil, let marker = line.range(of: "mCurrentFocus=") {
+                focus = line[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+            } else if line.drop(while: \.isWhitespace).hasPrefix("WindowStateAnimator{"),
+                      line.contains(RuntimeConfig.androidPackageName + "/") {
+                // Ignore the duplicate "Window #N: WindowStateAnimator{...}"
+                // summary printed in the same Android 14 dump.
+                windowCount += 1
+            }
+        }
+        // Focus is transiently null during rotation. A partial dump must not
+        // force the window into portrait mode or interrupt an Android dialog.
+        guard let rotation, let focus, !focus.isEmpty, focus != "null" else { return nil }
+        let isHongguo = focus.contains(RuntimeConfig.androidPackageName)
+        let isHome = isHongguo && focus.contains("MainFragmentActivity") && windowCount <= 1
+        let isLauncher = !isHongguo && (focus.contains("Launcher") || focus.contains("FallbackHome")
+            || focus.contains("com.android.launcher"))
+        return (!isLauncher, isHome, rotation)
     }
 
     func installedHongguoVersion(serial: String) async -> String? {
@@ -726,15 +738,23 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         )
     }
 
+    func resumeIfPaused(serial: String) async {
+        guard let adb = findADB(),
+              let status = try? await run(executable: adb, arguments: ["-s", serial, "emu", "avd", "status"], timeoutSeconds: 2),
+              status.stdout.contains("stopped"), await isDedicatedEmulator(serial: serial, adb: adb) else { return }
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "avd", "start"], timeoutSeconds: 3)
+    }
+
     func gracefulStopEmulator(serial: String) async {
-        guard let adb = findADB() else { return }
+        guard let adb = findADB(), await isDedicatedEmulator(serial: serial, adb: adb) else { return }
         _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "kill"], timeoutSeconds: 15)
     }
 
     func queryEmulatorResourceUsage() async -> (cpuPercent: Double, ramMB: Int)? {
-        guard let res = try? await runShell("ps -o pcpu=,rss= -p $(pgrep -f 'qemu-system-aarch64' | head -n 1) 2>/dev/null || true", timeoutSeconds: 5) else {
-            return nil
-        }
+        guard let match = try? await run(executable: "/usr/bin/pgrep", arguments: ["-f", qemuProcessPattern], timeoutSeconds: 3),
+              let pid = match.stdout.split(whereSeparator: \.isWhitespace).first,
+              let res = try? await run(executable: "/bin/ps", arguments: ["-o", "pcpu=,rss=", "-p", String(pid)], timeoutSeconds: 3),
+              res.isSuccess else { return nil }
         let parts = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
         guard parts.count >= 2, let cpu = Double(parts[0]), let rssKB = Int(parts[1]) else { return nil }
         return (cpu, rssKB / 1024)

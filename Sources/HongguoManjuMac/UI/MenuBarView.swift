@@ -13,7 +13,7 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
             }
             Divider()
-            Button("显示红果窗口（0.1 秒唤醒）") {
+            Button("显示红果窗口") {
                 controller.wakeFromStandby()
             }
             Button("老板键：静音秒藏 (⌥⌘H)") {
@@ -29,7 +29,7 @@ struct MenuBarView: View {
             Button(controller.availableUpdateVersion.map { "发现官网新版 v\($0) · 点击升级" } ?? "从官网检查红果新版") {
                 Task { await controller.checkAndUpdateFromOfficialSite() }
             }
-            Button("重新连接显存画面") {
+            Button("重新连接画面与声音") {
                 Task { await controller.reconnectMedia() }
             }
             Divider()

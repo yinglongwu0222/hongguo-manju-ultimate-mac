@@ -45,12 +45,30 @@ struct SettingsSheet: View {
 
     private var playbackTab: some View {
         Form {
-            Section("零电流声立体声音频引擎（自适应时钟同步 · 对齐主流视频响度）") {
-                Toggle("开启零电流声立体声直出（连续环形缓冲）", isOn: $controller.config.enableAudio)
+            Section("画面细节") {
+                Text("想看更清晰的正片？进入剧内「全屏观看」，轻点画面显示控制栏，按 ⇧⌘1 选择 1080P（如有）。")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+                Toggle("自适应锐化", isOn: $controller.config.enableCasSharpening)
+                if controller.config.enableCasSharpening {
+                    HStack {
+                        Text("锐化强度")
+                        Slider(value: $controller.config.casStrength, in: 0.1...1.0, step: 0.05)
+                        Text(controller.config.casStrength.formatted(.percent.precision(.fractionLength(0))))
+                            .monospacedDigit()
+                            .frame(width: 46, alignment: .trailing)
+                    }
+                }
+            }
+
+            Section("立体声 · 48 kHz") {
+                Toggle("播放声音", isOn: $controller.config.enableAudio)
+                    .onChange(of: controller.config.enableAudio) { _, _ in controller.saveConfig() }
                 HStack {
-                    Text("相对响度")
+                    Text("相对音量")
                     Slider(value: $controller.config.volumeBoost, in: 0.5...1.8, step: 0.05) {
-                        Text("相对响度")
+                        Text("相对音量")
                     }
                     .onChange(of: controller.config.volumeBoost) { _, newVal in
                         controller.audioClient.setVolumeGain(newVal)
@@ -59,34 +77,13 @@ struct SettingsSheet: View {
                         .monospacedDigit()
                         .frame(width: 46, alignment: .trailing)
                 }
-                Text("100% 即与 YouTube / B 站同系统音量持平，滑动实时生效无需重启。")
+                Text("100% 为默认音量。拖动滑块可实时调整，不会更改 Mac 系统音量。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button("一键校准至标准响度") {
+                Button("恢复默认音量并校准") {
                     controller.config.volumeBoost = 1.0
                     controller.saveConfig()
                     Task { await controller.calibrateMaxVolume() }
-                }
-            }
-
-            Section("视网膜超清放大 + 动漫锐化（Catmull-Rom + CAS · 0% CPU）") {
-                Toggle("开启视网膜超清放大与动漫锐化（推荐）", isOn: $controller.config.enableCasSharpening)
-                    .onChange(of: controller.config.enableCasSharpening) { _, on in
-                        controller.metalRenderer.sharpenStrength = on ? Float(controller.config.casStrength) : 0
-                    }
-                if controller.config.enableCasSharpening {
-                    HStack {
-                        Text("锐化强度")
-                        Slider(value: $controller.config.casStrength, in: 0.1...1.0, step: 0.05) {
-                            Text("锐化强度")
-                        }
-                        .onChange(of: controller.config.casStrength) { _, val in
-                            controller.metalRenderer.sharpenStrength = Float(val)
-                        }
-                        Text("\(Int(controller.config.casStrength * 100))%")
-                            .monospacedDigit()
-                            .frame(width: 46, alignment: .trailing)
-                    }
                 }
             }
 
@@ -98,16 +95,16 @@ struct SettingsSheet: View {
                     }
                 }
                 Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
-                Toggle("点红叉关闭窗口时后台静默待机（点击程序坞 0.1 秒秒开）", isOn: $controller.config.keepAliveInDockOnClose)
+                Toggle("关闭窗口时暂停并待机，点击程序坞图标恢复", isOn: $controller.config.keepAliveInDockOnClose)
             }
 
-            Section("无损渲染分辨率（已升级默认真 1080P / 可选 2K）") {
-                Picker("无损渲染档位", selection: $controller.config.resolution) {
+            Section("画布分辨率") {
+                Picker("Android 画布", selection: $controller.config.resolution) {
                     ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
                         Text(r.title).tag(r)
                     }
                 }
-                Text("统一内存零拷贝直出显卡，四档均为 18:9 比例，完整保留剧内「全屏观看」按钮；推荐真 1080P 或 2K 媲美手机清晰度。")
+                Text("画布决定界面分辨率。片源清晰度要在剧内选择，部分剧集最高为 720P。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("应用分辨率并重启内核（保留登录态）") {
@@ -118,10 +115,10 @@ struct SettingsSheet: View {
             }
 
             Section("快捷键与硬件媒体键") {
-                LabeledContent("触控板双指滑 / 轻拂") { Text("1:1 物理跟手 + 原生惯性切集").foregroundStyle(.secondary) }
+                LabeledContent("触控板双指滑 / 轻拂") { Text("滚动或切集").foregroundStyle(.secondary) }
                 LabeledContent("↑ / ↓ / 空格 / ⏯ 媒体键") { Text("上下集 / 暂停播放（支持 AirPods）").foregroundStyle(.secondary) }
                 LabeledContent("横屏 ← / →") { Text("快退 / 快进").foregroundStyle(.secondary) }
-                LabeledContent("Esc / 右键") { Text("智能返回（永不退回安卓桌面）").foregroundStyle(.secondary) }
+                LabeledContent("Esc / 右键") { Text("返回或收起弹窗").foregroundStyle(.secondary) }
                 LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏（自动隐藏指针）/ 铺满").foregroundStyle(.secondary) }
                 LabeledContent("⌘T / ⌥⌘H / ⌘Q") { Text("置顶小窗 / 老板键秒藏 / 保存并退出").foregroundStyle(.secondary) }
             }
@@ -131,8 +128,8 @@ struct SettingsSheet: View {
 
     private var updateAndEnvTab: some View {
         Form {
-            Section("账户登录持久化（退出软件绝不掉登录）") {
-                Text("按 ⌘Q 退出时自动执行 sync 落盘持久化 /data 镜像，下次打开 100% 保持登录状态与追剧进度。")
+            Section("账户与观看记录") {
+                Text("按 ⌘Q 退出时会同步本地数据。备份包含敏感账户信息，请妥善保管。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("立即备份当前登录态与追剧数据") {
@@ -154,15 +151,15 @@ struct SettingsSheet: View {
                 }
             }
 
-            Section("M 芯片满血算力配额（已禁用 App Nap 降频）") {
-                Picker("CPU 性能核数", selection: $controller.config.cpuCores) {
-                    Text("8 核（M Pro/Max 满血推荐）").tag(8)
+            Section("模拟器资源") {
+                Picker("虚拟 CPU 核数", selection: $controller.config.cpuCores) {
+                    Text("8 核").tag(8)
                     Text("6 核（均衡）").tag(6)
                     Text("4 核（轻载省电）").tag(4)
                 }
                 Picker("内存配额", selection: $controller.config.ramMB) {
                     Text("6 GB（推荐）").tag(6144)
-                    Text("8 GB（大内存满血）").tag(8192)
+                    Text("8 GB").tag(8192)
                 }
                 Button("重启内核使算力配额生效") {
                     controller.saveConfig()
@@ -176,6 +173,24 @@ struct SettingsSheet: View {
 
     private var logsTab: some View {
         VStack(spacing: 8) {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let video = controller.metalRenderer.stats()
+                let audio = controller.audioClient.stats()
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: "画布 \(video.width) × \(video.height)   ·   已呈现 \(video.presented)   ·   替换或跳过 \(video.dropped)")
+                    if let audio, let source = controller.audioClient.source {
+                        Text(verbatim: "\(source.rawValue)   ·   缓冲 \(audio.available / 48) ms   ·   欠载 \(audio.underruns)   ·   重同步 \(audio.resyncs)")
+                    } else {
+                        Text(controller.config.enableAudio ? "音频尚未连接" : "声音已关闭")
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
             HStack {
                 Text("共 \(controller.logs.count) 条日志").font(.caption).foregroundStyle(.secondary)
                 Spacer()

@@ -11,8 +11,11 @@ let package = Package(
         .executable(name: "HongguoManjuMac", targets: ["HongguoManjuMac"])
     ],
     targets: [
+        .target(name: "AudioDSP"),
+        .testTarget(name: "HongguoManjuMacTests", dependencies: ["HongguoManjuMac", "AudioDSP"]),
         .executableTarget(
             name: "HongguoManjuMac",
+            dependencies: ["AudioDSP"],
             path: "Sources/HongguoManjuMac",
             swiftSettings: [
                 .swiftLanguageMode(.v5)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端 v3.2.
+/// Centralized configuration for 红果漫剧 macOS 专用客户端.
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -13,7 +13,7 @@ struct RuntimeConfig: Codable, Equatable {
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    /// All 3 presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos.
+    /// All four presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos.
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
         case uhd189 = "1260x2520"
         case fhd189 = "1080x2160"
@@ -47,10 +47,10 @@ struct RuntimeConfig: Codable, Equatable {
         }
         var title: String {
             switch self {
-            case .uhd189: return "2K 超清视网膜（1260×2520 · 媲美手机 OLED 极致锐利）"
-            case .fhd189: return "真 1080P 原画（1080×2160 · 1:1 匹配红果 1080P 推荐）"
-            case .hdPlus189: return "高帧均衡 900P（900×1800 · 更流畅）"
-            case .fast189: return "满帧 60FPS 极速（720×1440 · 极致省电流畅）"
+            case .uhd189: return "1260 × 2520 · 大屏精细"
+            case .fhd189: return "1080 × 2160 · 推荐"
+            case .hdPlus189: return "900 × 1800 · 均衡"
+            case .fast189: return "720 × 1440 · 低负载"
             }
         }
     }
@@ -93,11 +93,10 @@ struct RuntimeConfig: Codable, Equatable {
         return max(4, min(8, total - 2))
     }
 
-    /// True 1080×2160 @ 420dpi ensures Hongguo's 1080P video stream renders 1:1 native 1920×1080 in landscape
-    /// without downscaling to 900P, paired with Catmull-Rom Bicubic + CAS sharpening for Retina crispness!
+    // The guest canvas is independent of the episode's streaming quality.
     var resolution: ResolutionPreset = .fhd189
     var enableAudio: Bool = true
-    var volumeBoost: Double = 1.0 // 1.0 = YouTube -14 LUFS standard loudness
+    var volumeBoost: Double = 1.0
     var enableCasSharpening: Bool = true
     var casStrength: Double = 0.65
     var cpuCores: Int = RuntimeConfig.recommendedCores
@@ -112,7 +111,12 @@ struct RuntimeConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        resolution = try c.decodeIfPresent(ResolutionPreset.self, forKey: .resolution) ?? .fhd189
+        let size = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
+        switch size {
+        case "720x1600": resolution = .fast189
+        case "1080x1920": resolution = .fhd189
+        default: resolution = ResolutionPreset(rawValue: size) ?? .fhd189
+        }
         enableAudio = try c.decodeIfPresent(Bool.self, forKey: .enableAudio) ?? true
         volumeBoost = try c.decodeIfPresent(Double.self, forKey: .volumeBoost) ?? 1.0
         enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
@@ -162,11 +166,16 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     static func load() -> RuntimeConfig {
-        guard let data = try? Data(contentsOf: configFileURL),
-              let decoded = try? JSONDecoder().decode(RuntimeConfig.self, from: data) else {
-            return RuntimeConfig()
+        let versions = [configFileURL] + ["config_v20.json", "config_v11.json", "config_v1.json"].map {
+            appSupportDirectory.appendingPathComponent($0)
         }
-        return decoded
+        for path in versions {
+            if let data = try? Data(contentsOf: path),
+               let decoded = try? JSONDecoder().decode(RuntimeConfig.self, from: data) {
+                return decoded
+            }
+        }
+        return RuntimeConfig()
     }
 
     func save() {

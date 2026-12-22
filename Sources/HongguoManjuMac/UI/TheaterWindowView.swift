@@ -2,11 +2,10 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Single native macOS theater window backed by Zero-Copy Apple Metal (`MTKView`).
+/// Single native macOS theater window backed by Apple Metal (`MTKView`).
 struct TheaterWindowView: View {
     @ObservedObject var controller: HongguoController
     var windowDelegate: NSWindowDelegate? = nil
-    @State private var showSettings = false
     @State private var showHoverBar = false
     @State private var isDropTargeted = false
     @State private var hideBarTask: Task<Void, Never>?
@@ -89,7 +88,9 @@ struct TheaterWindowView: View {
                     .padding(12)
             }
         }
-        .frame(minWidth: 360, idealWidth: 430, minHeight: 540, idealHeight: 860)
+        .frame(minWidth: 360, idealWidth: controller.isLandscapeVideo ? 1000 : 430,
+               minHeight: controller.isLandscapeVideo ? 220 : 540,
+               idealHeight: controller.isLandscapeVideo ? 500 : 860)
         .background(WindowAccessor { win in
             controller.attachMainWindow(win, delegate: windowDelegate)
         })
@@ -99,7 +100,7 @@ struct TheaterWindowView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleAPKDrop(providers)
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $controller.showSettings) {
             SettingsSheet(controller: controller)
         }
         .preferredColorScheme(.dark)
@@ -166,7 +167,7 @@ struct TheaterWindowView: View {
                             Button("重试进入") { Task { await controller.launchTheater() } }
                                 .buttonStyle(.borderedProminent)
                                 .tint(brandMint)
-                            Button("检查设置") { showSettings = true }
+                            Button("检查设置") { controller.showSettings = true }
                                 .buttonStyle(.bordered)
                         }
                     }
@@ -197,6 +198,17 @@ struct TheaterWindowView: View {
             ) {
                 controller.toggleAlwaysOnTop()
             }
+            if controller.isLandscapeVideo {
+                Button(action: controller.selectHD) {
+                    Text("HD")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .frame(width: 28, height: 28)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择剧内 1080P")
+                .help("显示剧内控制栏后，点击或按 ⇧⌘1 选择 1080P")
+            }
             if controller.isWindowFullScreen {
                 barIconButton(
                     icon: controller.config.landscapeDisplayMode == .fitFull ? "aspectratio" : "rectangle.expand.vertical",
@@ -217,7 +229,7 @@ struct TheaterWindowView: View {
                 badge: controller.availableUpdateVersion != nil,
                 help: controller.availableUpdateVersion.map { "发现红果新版 v\($0) · 画质与设置" } ?? "画质、音量与账户设置"
             ) {
-                showSettings = true
+                controller.showSettings = true
             }
         }
         .padding(.horizontal, 10)

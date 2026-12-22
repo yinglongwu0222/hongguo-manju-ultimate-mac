@@ -40,7 +40,7 @@ struct HongguoManjuApp: App {
     @StateObject private var controller = HongguoController()
 
     var body: some Scene {
-        WindowGroup("红果漫剧") {
+        Window("红果漫剧", id: "theater") {
             TheaterWindowView(controller: controller, windowDelegate: appDelegate)
                 .onAppear {
                     appDelegate.controller = controller
@@ -49,6 +49,13 @@ struct HongguoManjuApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 430, height: 860)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("红果漫剧设置…") {
+                    controller.wakeFromStandby()
+                    controller.showSettings = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             CommandMenu("观剧控制") {
                 Button("下一集") { controller.nextEpisode() }
                 Button("上一集") { controller.previousEpisode() }
@@ -57,6 +64,8 @@ struct HongguoManjuApp: App {
                 Divider()
                 Button("macOS 原生全屏") { controller.toggleNativeFullScreen() }
                     .keyboardShortcut("f", modifiers: [.command, .control])
+                Button("选择剧内 1080P") { controller.selectHD() }
+                    .keyboardShortcut("1", modifiers: [.command, .shift])
                 Button("全屏铺满 / 原比例") { controller.toggleVideoFillMode() }
                     .keyboardShortcut("e", modifiers: [.command])
                 Button("置顶小窗") { controller.toggleAlwaysOnTop() }
@@ -66,7 +75,7 @@ struct HongguoManjuApp: App {
                 Button("强制旋转屏幕") { controller.toggleRotate() }
                     .keyboardShortcut("r", modifiers: [.command])
                 Divider()
-                Button("校准至 YouTube 标准音量") {
+                Button("校准 Android 媒体音量") {
                     Task { await controller.calibrateMaxVolume() }
                 }
                 Button("从官网检查更新红果") {

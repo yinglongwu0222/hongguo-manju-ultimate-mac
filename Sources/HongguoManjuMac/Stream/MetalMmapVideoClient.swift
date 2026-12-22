@@ -10,117 +10,119 @@ struct MmapVideoFrame {
     let byteCount: Int
 }
 
-/// Pure-Swift zero-dependency cleartext HTTP/2 (`h2c`) client for Google Android Emulator's official
-/// `EmulatorController/streamScreenshot` gRPC RPC using `ImageTransport.MMAP` (`RGBA8888`).
-///
-/// Why this crushes scrcpy/H.264 on Apple Silicon:
-/// - 0% guest H.264 CPU encoding (no `c2.android.avc.encoder` bottleneck)
-/// - 100% uncompressed, pixel-perfect lossless `RGBA8888` straight from M-chip Metal GPU
-/// - Zero-copy shared memory (`mmap`) -> Apple `MTLTexture` upload in < 0.4ms
+/// One mapping per connection. The reader retains the mapping through the
+/// last CPU upload, even if a new session opens before that read returns.
+private final class FrameMapping: @unchecked Sendable {
+    let path: String
+    let size = 24 * 1024 * 1024
+    let pointer: UnsafeMutableRawPointer
+
+    init() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).resolvingSymlinksInPath()
+        path = dir.appendingPathComponent("hongguo-\(UUID().uuidString).mmap").path
+        let fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0o600)
+        guard fd >= 0 else { throw POSIXError(.EACCES) }
+        defer { close(fd) }
+        guard ftruncate(fd, off_t(size)) == 0,
+              let ptr = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
+              ptr != MAP_FAILED else {
+            unlink(path)
+            throw POSIXError(.ENOMEM)
+        }
+        pointer = ptr
+    }
+
+    deinit {
+        munmap(pointer, size)
+        unlink(path)
+    }
+}
+
+/// EmulatorController/streamScreenshot and streamInputEvent share a local h2c connection.
 final class MetalMmapVideoClient: @unchecked Sendable {
     private let port: UInt16
-    private let mmapSize = 24 * 1024 * 1024 // Enough for up to 2K+ RGBA8888
     private let lock = NSLock()
     private let writeLock = NSLock()
-
-    private var socketFD: Int32 = -1
-    private var mmapFD: Int32 = -1
-    private var mmapPtr: UnsafeMutableRawPointer?
-    private var mmapPath: String = ""
+    private let inputQueue = DispatchQueue(label: "dev.hongguomanju.input", qos: .userInteractive)
+    private var socket: StreamSocket?
+    private var generation = 0
     private var inputStreamId: UInt32 = 3
-    private var stopped = false
-    private var hasNotifiedFirstFrame = false
+    private var receivedFrame = false
+    private var ended = false
 
     var onMmapAttached: ((UnsafeMutableRawPointer, Int) -> Void)?
     var onMmapWillDetach: (() -> Void)?
     var onFrame: ((MmapVideoFrame) -> Void)?
-    var onFirstFrame: (() -> Void)?
-    var onDisconnected: ((String?) -> Void)?
+    var onDisconnected: ((Int) -> Void)?
     var onLog: ((String) -> Void)?
 
-    init(port: UInt16 = 8554) {
-        self.port = port
-    }
+    init(port: UInt16 = RuntimeConfig.grpcPort) { self.port = port }
+
+    func isCurrent(_ id: Int) -> Bool { lock.withLock { generation == id } }
 
     func start() async throws {
-        stop()
-
-        // 1. Create and mmap shared memory framebuffer inside macOS temporary directory (`NSTemporaryDirectory`),
-        //    which is explicitly on Android Emulator gRPC's allowed MMAP directory allowlist!
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).resolvingSymlinksInPath()
-        let path = tempDir.appendingPathComponent("hongguo_metal_fb_\(ProcessInfo.processInfo.processIdentifier).mmap").path
-        unlink(path)
-
-        let mfd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0o600)
-        guard mfd >= 0 else {
-            throw NSError(domain: "MetalMmapVideoClient", code: 5001, userInfo: [NSLocalizedDescriptionKey: "无法创建共享显存文件"])
+        try Task.checkCancellation()
+        let id = lock.withLock { () -> Int in
+            invalidate()
+            return generation
         }
-        guard ftruncate(mfd, off_t(mmapSize)) == 0 else {
-            close(mfd)
-            throw NSError(domain: "MetalMmapVideoClient", code: 5002, userInfo: [NSLocalizedDescriptionKey: "无法分配共享显存大小"])
+        let mapping = try FrameMapping()
+        let channel = StreamSocket(try await connectWithRetry(port: port, retries: 25))
+        try sendH2InitStreams(fd: channel.fd, mmapPath: mapping.path)
+        try lock.withLock {
+            guard generation == id, !Task.isCancelled else { throw CancellationError() }
+            socket = channel
+            inputStreamId = 3
+            receivedFrame = false
+            ended = false
+            onMmapAttached?(mapping.pointer, mapping.size)
         }
-        guard let ptr = mmap(nil, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0),
-              ptr != MAP_FAILED else {
-            close(mfd)
-            throw NSError(domain: "MetalMmapVideoClient", code: 5003, userInfo: [NSLocalizedDescriptionKey: "共享显存 mmap 失败"])
-        }
-
-        // 2. Connect TCP to Emulator local gRPC port (127.0.0.1:8554)
-        let sfd = try await connectWithRetry(port: port, retries: 50)
-        var one: Int32 = 1
-        setsockopt(sfd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
-
-        lock.withLock {
-            self.mmapFD = mfd
-            self.mmapPtr = ptr
-            self.mmapPath = path
-            self.socketFD = sfd
-            self.inputStreamId = 3
-            self.stopped = false
-            self.hasNotifiedFirstFrame = false
-        }
-
-        // Bind Apple Silicon Unified Memory Zero-Copy MTLBuffer directly onto `mmap` pages!
-        onMmapAttached?(ptr, mmapSize)
-
-        // 3. Perform cleartext HTTP/2 (h2c) handshake:
-        //    - Stream 1: streamScreenshot (RGBA8888, MMAP)
-        //    - Stream 3: streamInputEvent (hardware virtio_input_multi_touch in unrotated panel coordinates)
-        try sendH2InitStreams(fd: sfd, mmapPath: path)
-
-        // 4. Read HTTP/2 DATA frames on high-priority interactive thread
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            self?.readLoop(fd: sfd)
+            self?.readLoop(channel, mapping: mapping)
+        }
+
+        // Fail a rejected stream or a sleeping display explicitly. A successful
+        // TCP handshake alone cannot remove the launch overlay.
+        do {
+            for _ in 0..<200 {
+                let ready = try lock.withLock { () -> Bool in
+                    guard socket === channel else { throw CancellationError() }
+                    guard !ended else { throw POSIXError(.ECONNRESET) }
+                    return receivedFrame
+                }
+                if ready { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw NSError(domain: "MetalMmapVideoClient", code: 5006,
+                          userInfo: [NSLocalizedDescriptionKey: "画面首帧超时，请重试连接"])
+        } catch {
+            lock.withLock { if socket === channel { invalidate() } }
+            throw error
         }
     }
 
-    func stop() {
-        var sfd: Int32 = -1
-        var mfd: Int32 = -1
-        var ptr: UnsafeMutableRawPointer?
-        var path: String = ""
+    private func invalidate() {
+        generation += 1
+        guard let socket else { return }
+        self.socket = nil
+        socket.shutdown()
+        onMmapWillDetach?()
+    }
 
-        lock.withLock {
-            stopped = true
-            sfd = socketFD; socketFD = -1
-            mfd = mmapFD; mmapFD = -1
-            ptr = mmapPtr; mmapPtr = nil
-            path = mmapPath; mmapPath = ""
+    func stop() { lock.withLock { invalidate() } }
+
+    private func enqueueInput(_ frame: Data, on channel: StreamSocket) {
+        inputQueue.async { [weak self] in
+            guard let self, self.lock.withLock({ self.socket === channel }) else { return }
+            if !self.sendAllLocked(fd: channel.fd, data: frame) { channel.shutdown() }
         }
-
-        if sfd >= 0 { Darwin.shutdown(sfd, SHUT_RDWR); Darwin.close(sfd) }
-        // CRITICAL: Detach zero-copy MTLBuffer & wait for in-flight Metal GPU draw BEFORE munmap()!
-        if ptr != nil { onMmapWillDetach?() }
-        if let ptr { munmap(ptr, mmapSize) }
-        if mfd >= 0 { Darwin.close(mfd) }
-        if !path.isEmpty { unlink(path) }
     }
 
     /// Injects a hardware keyboard keypress via HTTP/2 input stream (`InputEvent { KeyboardEvent key_event = 1 }`).
     /// Evdev keycodes: Back = 158, Enter = 28, Backspace = 14, MediaPause = 119, VolumeUp = 115.
     func sendHardwareKey(evdevCode: Int) {
-        let (fd, sid) = lock.withLock { (stopped ? Int32(-1) : socketFD, inputStreamId) }
-        guard fd >= 0 else { return }
+        let (channel, sid) = lock.withLock { (socket, inputStreamId) }
+        guard let channel else { return }
 
         // KeyboardEvent { codeType = Evdev(1) (field 1), eventType = keypress(2) (field 2), keyCode = evdevCode (field 3) }
         var kbPB = Data([0x08, 0x01, 0x10, 0x02, 0x18])
@@ -138,14 +140,14 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
         var frame = Data(capacity: 9 + grpcFrame.count)
         appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
-        _ = sendAllLocked(fd: fd, data: frame)
+        enqueueInput(frame, on: channel)
     }
 
     /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 input stream.
     /// Coordinates `(x, y)` are in natural (unrotated) physical panel pixels — 100% accurate in EVERY rotation (`0°/90°/180°/270°`)!
     func sendPanelTouch(x: Int, y: Int, pressure: Int, identifier: Int = 0) {
-        let (fd, sid) = lock.withLock { (stopped ? Int32(-1) : socketFD, inputStreamId) }
-        guard fd >= 0 else { return }
+        let (channel, sid) = lock.withLock { (socket, inputStreamId) }
+        guard let channel else { return }
 
         let cx = max(1, x)
         let cy = max(1, y)
@@ -174,15 +176,17 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
         var frame = Data(capacity: 9 + grpcFrame.count)
         appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
-        _ = sendAllLocked(fd: fd, data: frame)
+        enqueueInput(frame, on: channel)
     }
 
     /// Re-opens a fresh client-streaming `streamInputEvent` HTTP/2 stream if the server ever reset the previous one.
-    private func reopenInputStream(fd: Int32) {
-        let newSid: UInt32 = lock.withLock {
+    private func reopenInputStream(_ channel: StreamSocket) {
+        let fd = channel.fd
+        guard let newSid = lock.withLock({ () -> UInt32? in
+            guard socket === channel else { return nil }
             inputStreamId += 2
             return inputStreamId
-        }
+        }) else { return }
         var out = Data()
         var hpack = Data()
         hpack.append(0x83) // :method: POST
@@ -258,14 +262,23 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         }
     }
 
-    private func readLoop(fd: Int32) {
-        guard let ptr = lock.withLock({ mmapPtr }) else { return }
+    private func readLoop(_ channel: StreamSocket, mapping: FrameMapping) {
+        let fd = channel.fd
+        defer {
+            lock.withLock {
+                if socket === channel {
+                    ended = true
+                    if receivedFrame { onDisconnected?(generation) }
+                }
+            }
+        }
         var grpcBuffer = Data()
         var pendingWindowAck: UInt32 = 0
 
-        while !isStopped() {
+        while lock.withLock({ socket === channel }) {
             guard let hdr = readExactly(fd: fd, count: 9) else { break }
             let length = (Int(hdr[0]) << 16) | (Int(hdr[1]) << 8) | Int(hdr[2])
+            guard length <= 1_048_576 else { break }
             let type = hdr[3]
             let flags = hdr[4]
             let streamId = readUInt32BE(hdr, offset: 5) & 0x7FFFFFFF
@@ -304,7 +317,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                         _ = sendAllLocked(fd: fd, data: wuFrames)
                         pendingWindowAck = 0
                     }
-                    drainGRPCMessages(&grpcBuffer, mmapPtr: ptr)
+                    guard drainGRPCMessages(&grpcBuffer, channel: channel, mapping: mapping) else { return }
                 }
 
             case 0x01: // HEADERS on stream 1 (check for immediate gRPC error trailers / END_STREAM)
@@ -316,8 +329,8 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
             case 0x03, 0x07: // RST_STREAM or GOAWAY
                 let curInputSid = lock.withLock { inputStreamId }
-                if type == 0x03 && streamId == curInputSid && !isStopped() {
-                    reopenInputStream(fd: fd)
+                if type == 0x03 && streamId == curInputSid {
+                    reopenInputStream(channel)
                 } else if type == 0x07 || streamId == 1 {
                     onLog?("[MetalMmap] 收到流终止帧 type=\(type) stream=\(streamId)")
                 }
@@ -333,49 +346,28 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             }
         }
 
-        if !isStopped() {
-            DispatchQueue.main.async { [weak self] in
-                self?.onDisconnected?("显存流已断开")
-            }
-        }
     }
 
-    private func drainGRPCMessages(_ buffer: inout Data, mmapPtr: UnsafeMutableRawPointer) {
+    private func drainGRPCMessages(_ buffer: inout Data, channel: StreamSocket, mapping: FrameMapping) -> Bool {
         while buffer.count >= 5 {
             let base = buffer.startIndex
-            let msgLen = Int(readUInt32BE(buffer, offset: base + 1))
-            if buffer.count < 5 + msgLen { break }
-            let msgBytes = buffer.subdata(in: (base + 5)..<(base + 5 + msgLen))
-            buffer = Data(buffer.dropFirst(5 + msgLen))
-
-            if !isStopped(), let parsed = parseImageProto(msgBytes), parsed.width > 0, parsed.height > 0 {
-                let byteCount = parsed.width * parsed.height * 4
-                if byteCount <= mmapSize {
-                    let frame = MmapVideoFrame(
-                        width: parsed.width,
-                        height: parsed.height,
-                        rotation: parsed.rotation,
-                        sequence: parsed.seq,
-                        bytes: UnsafeRawPointer(mmapPtr),
-                        byteCount: byteCount
-                    )
-                    onFrame?(frame)
-
-                    let notifyFirst = lock.withLock { () -> Bool in
-                        if !hasNotifiedFirstFrame {
-                            hasNotifiedFirstFrame = true
-                            return true
-                        }
-                        return false
-                    }
-                    if notifyFirst {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.onFirstFrame?()
-                        }
-                    }
-                }
-            }
+            let length = Int(readUInt32BE(buffer, offset: base + 1))
+            guard buffer[base] == 0, length <= 1_048_576 else { return false }
+            if buffer.count < 5 + length { break }
+            let message = buffer.subdata(in: (base + 5)..<(base + 5 + length))
+            buffer = Data(buffer.dropFirst(5 + length))
+            guard let frame = parseImageProto(message),
+                  (1...16384).contains(frame.width), (1...16384).contains(frame.height) else { continue }
+            let count = frame.width * frame.height * 4
+            guard count <= mapping.size else { return false }
+            let current = lock.withLock { socket === channel }
+            guard current else { return false }
+            onFrame?(MmapVideoFrame(width: frame.width, height: frame.height,
+                                    rotation: frame.rotation, sequence: frame.seq,
+                                    bytes: UnsafeRawPointer(mapping.pointer), byteCount: count))
+            lock.withLock { if socket === channel { receivedFrame = true } }
         }
+        return true
     }
 
     // MARK: - Minimal Protobuf Parser for `Image { format: ImageFormat, seq: uint32 }`
@@ -395,7 +387,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
             switch (fieldNum, wireType) {
             case (1, 2): // format: ImageFormat
-                guard let len = readVarint(data, index: &i), i + Int(len) <= count else { return nil }
+                guard let len = readVarint(data, index: &i), len <= UInt64(count - i) else { return nil }
                 let sub = data.subdata(in: i..<(i + Int(len)))
                 i += Int(len)
                 parseImageFormatProto(sub, width: &width, height: &height, rotation: &rotation)
@@ -418,7 +410,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
             switch (fieldNum, wireType) {
             case (2, 2): // rotation: Rotation { rotation = 1 }
-                guard let len = readVarint(data, index: &i), i + Int(len) <= count else { return }
+                guard let len = readVarint(data, index: &i), len <= UInt64(count - i) else { return }
                 let sub = data.subdata(in: i..<(i + Int(len)))
                 i += Int(len)
                 var j = 0
@@ -427,15 +419,15 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                     let rField = Int(rTag >> 3)
                     let rWire = Int(rTag & 0x07)
                     if rField == 1 && rWire == 0, let rv = readVarint(sub, index: &j) {
-                        rotation = Int(rv)
+                        rotation = Int(rv & 3)
                     } else if !skipWireField(sub, wireType: rWire, index: &j) {
                         break
                     }
                 }
             case (3, 0): // width
-                if let v = readVarint(data, index: &i) { width = Int(v) }
+                if let v = readVarint(data, index: &i) { width = Int(clamping: v) }
             case (4, 0): // height
-                if let v = readVarint(data, index: &i) { height = Int(v) }
+                if let v = readVarint(data, index: &i) { height = Int(clamping: v) }
             default:
                 if !skipWireField(data, wireType: wireType, index: &i) { return }
             }
@@ -443,10 +435,6 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     }
 
     // MARK: - Low-Level Binary / Socket Helpers
-
-    private func isStopped() -> Bool {
-        lock.withLock { stopped }
-    }
 
     private func connectWithRetry(port: UInt16, retries: Int) async throws -> Int32 {
         for _ in 0..<retries {
@@ -581,7 +569,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         case 0: return readVarint(data, index: &index) != nil
         case 1: guard index + 8 <= data.count else { return false }; index += 8; return true
         case 2:
-            guard let len = readVarint(data, index: &index), index + Int(len) <= data.count else { return false }
+            guard let len = readVarint(data, index: &index), len <= UInt64(data.count - index) else { return false }
             index += Int(len); return true
         case 5: guard index + 4 <= data.count else { return false }; index += 4; return true
         default: return false
