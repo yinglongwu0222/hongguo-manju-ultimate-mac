@@ -61,10 +61,12 @@ struct HongguoManjuApp: App {
                     .keyboardShortcut("e", modifiers: [.command])
                 Button("置顶小窗") { controller.toggleAlwaysOnTop() }
                     .keyboardShortcut("t", modifiers: [.command])
+                Button("老板键：静音秒藏") { controller.enterStandby() }
+                    .keyboardShortcut("h", modifiers: [.command, .option])
                 Button("强制旋转屏幕") { controller.toggleRotate() }
                     .keyboardShortcut("r", modifiers: [.command])
                 Divider()
-                Button("校准满格音量（100%）") {
+                Button("校准至 YouTube 标准音量") {
                     Task { await controller.calibrateMaxVolume() }
                 }
                 Button("从官网检查更新红果") {

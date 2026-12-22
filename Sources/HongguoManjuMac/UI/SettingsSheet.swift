@@ -45,12 +45,12 @@ struct SettingsSheet: View {
 
     private var playbackTab: some View {
         Form {
-            Section("声音与响度校准（已修复音量偏小）") {
+            Section("声音与响度校准（已对齐 YouTube -14 LUFS 标准）") {
                 Toggle("开启立体声原声直出（gRPC 声卡直采）", isOn: $controller.config.enableAudio)
                 HStack {
-                    Text("音量增益")
-                    Slider(value: $controller.config.volumeBoost, in: 0.8...1.5, step: 0.05) {
-                        Text("音量增益")
+                    Text("相对响度")
+                    Slider(value: $controller.config.volumeBoost, in: 0.5...1.8, step: 0.05) {
+                        Text("相对响度")
                     }
                     .onChange(of: controller.config.volumeBoost) { _, newVal in
                         controller.audioClient.setVolumeGain(newVal)
@@ -59,8 +59,34 @@ struct SettingsSheet: View {
                         .monospacedDigit()
                         .frame(width: 46, alignment: .trailing)
                 }
-                Button("立即校准内核音量为 100% 满格") {
+                Text("100% 即与 YouTube / B 站同系统音量持平，滑动实时生效无需重启。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("一键校准至标准响度") {
+                    controller.config.volumeBoost = 1.0
+                    controller.saveConfig()
                     Task { await controller.calibrateMaxVolume() }
+                }
+            }
+
+            Section("Metal CAS 实时动漫超清锐化（0% CPU 开销）") {
+                Toggle("开启 Metal CAS 对比度自适应锐化（推荐）", isOn: $controller.config.enableCasSharpening)
+                    .onChange(of: controller.config.enableCasSharpening) { _, on in
+                        controller.metalRenderer.sharpenStrength = on ? Float(controller.config.casStrength) : 0
+                    }
+                if controller.config.enableCasSharpening {
+                    HStack {
+                        Text("锐化强度")
+                        Slider(value: $controller.config.casStrength, in: 0.1...1.0, step: 0.05) {
+                            Text("锐化强度")
+                        }
+                        .onChange(of: controller.config.casStrength) { _, val in
+                            controller.metalRenderer.sharpenStrength = Float(val)
+                        }
+                        Text("\(Int(controller.config.casStrength * 100))%")
+                            .monospacedDigit()
+                            .frame(width: 46, alignment: .trailing)
+                    }
                 }
             }
 
@@ -88,12 +114,13 @@ struct SettingsSheet: View {
                 }
             }
 
-            Section("快捷键速查") {
-                LabeledContent("触控板双指上下滑") { Text("1:1 跟手切集 / 滚动").foregroundStyle(.secondary) }
-                LabeledContent("↑ / ↓ / 空格") { Text("上一集 / 下一集 / 暂停").foregroundStyle(.secondary) }
+            Section("快捷键与硬件媒体键") {
+                LabeledContent("触控板双指滑 / 轻拂") { Text("1:1 物理跟手 + 原生惯性切集").foregroundStyle(.secondary) }
+                LabeledContent("↑ / ↓ / 空格 / ⏯ 媒体键") { Text("上下集 / 暂停播放（支持 AirPods）").foregroundStyle(.secondary) }
+                LabeledContent("横屏 ← / →") { Text("快退 / 快进").foregroundStyle(.secondary) }
                 LabeledContent("Esc / 右键") { Text("智能返回（永不退回安卓桌面）").foregroundStyle(.secondary) }
-                LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏 / 零黑边铺满").foregroundStyle(.secondary) }
-                LabeledContent("⌘T / ⌘V / ⌘Q") { Text("置顶小窗 / 粘贴 / 保存并退出").foregroundStyle(.secondary) }
+                LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏（自动隐藏指针）/ 铺满").foregroundStyle(.secondary) }
+                LabeledContent("⌘T / ⌥⌘H / ⌘Q") { Text("置顶小窗 / 老板键秒藏 / 保存并退出").foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)

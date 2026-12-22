@@ -60,7 +60,9 @@ struct RuntimeConfig: Codable, Equatable {
     /// while preserving the native「全屏观看」button; users can switch to 1080P or 720P anytime in Settings.
     var resolution: ResolutionPreset = .hdPlus189
     var enableAudio: Bool = true
-    var volumeBoost: Double = 1.0
+    var volumeBoost: Double = 1.0 // 1.0 = YouTube -14 LUFS standard loudness
+    var enableCasSharpening: Bool = true
+    var casStrength: Double = 0.45
     var cpuCores: Int = RuntimeConfig.recommendedCores
     var ramMB: Int = 6144
     var gpuMode: String = "host"
@@ -69,6 +71,25 @@ struct RuntimeConfig: Codable, Equatable {
     var autoCropLandscapeTo169: Bool = true
     var fillEntireScreenInFullScreen: Bool = false
     var keepAliveInDockOnClose: Bool = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        resolution = try c.decodeIfPresent(ResolutionPreset.self, forKey: .resolution) ?? .hdPlus189
+        enableAudio = try c.decodeIfPresent(Bool.self, forKey: .enableAudio) ?? true
+        volumeBoost = try c.decodeIfPresent(Double.self, forKey: .volumeBoost) ?? 1.0
+        enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
+        casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.45
+        cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? RuntimeConfig.recommendedCores
+        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 6144
+        gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
+        alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
+        autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true
+        autoCropLandscapeTo169 = try c.decodeIfPresent(Bool.self, forKey: .autoCropLandscapeTo169) ?? true
+        fillEntireScreenInFullScreen = try c.decodeIfPresent(Bool.self, forKey: .fillEntireScreenInFullScreen) ?? false
+        keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? true
+    }
 
     static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

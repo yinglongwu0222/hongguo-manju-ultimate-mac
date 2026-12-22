@@ -24,11 +24,13 @@ struct TheaterWindowView: View {
                 androidRotation: controller.androidRotation,
                 fillMode: controller.isWindowFullScreen && controller.config.fillEntireScreenInFullScreen,
                 autoCropLandscape: controller.config.autoCropLandscapeTo169,
+                sharpenStrength: controller.config.enableCasSharpening ? Float(controller.config.casStrength) : 0,
                 onSmartBack: { controller.handleSmartBack() },
                 onToggleFullScreen: { controller.toggleNativeFullScreen() },
                 onToggleAlwaysOnTop: { controller.toggleAlwaysOnTop() },
                 onToggleFillMode: { controller.toggleVideoFillMode() },
-                onPointerActivity: { revealHoverBarTemporarily() }
+                onPointerActivity: { revealHoverBarTemporarily() },
+                onUserInteraction: { controller.scheduleInteractionStateCheck() }
             )
             .ignoresSafeArea()
             .opacity(controller.state.isStreaming ? 1 : 0)
@@ -205,7 +207,11 @@ struct TheaterWindowView: View {
             ) {
                 controller.toggleNativeFullScreen()
             }
-            barIconButton(icon: "slider.horizontal.3", help: "画质、更新与账户备份") {
+            barIconButton(
+                icon: "slider.horizontal.3",
+                badge: controller.availableUpdateVersion != nil,
+                help: controller.availableUpdateVersion.map { "发现红果新版 v\($0) · 画质与设置" } ?? "画质、音量与账户设置"
+            ) {
                 showSettings = true
             }
         }
@@ -217,13 +223,21 @@ struct TheaterWindowView: View {
         )
     }
 
-    private func barIconButton(icon: String, active: Bool = false, help: String, action: @escaping () -> Void) -> some View {
+    private func barIconButton(icon: String, active: Bool = false, badge: Bool = false, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? brandMint : .white.opacity(0.9))
-                .frame(width: 28, height: 28)
-                .background(.ultraThinMaterial, in: Circle())
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(active ? brandMint : .white.opacity(0.9))
+                    .frame(width: 28, height: 28)
+                    .background(.ultraThinMaterial, in: Circle())
+                if badge {
+                    Circle()
+                        .fill(brandMint)
+                        .frame(width: 7, height: 7)
+                        .offset(x: -1, y: 1)
+                }
+            }
         }
         .buttonStyle(.plain)
         .help(help)
@@ -233,8 +247,14 @@ struct TheaterWindowView: View {
         if !showHoverBar { showHoverBar = true }
         hideBarTask?.cancel()
         hideBarTask = Task {
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if !Task.isCancelled { showHoverBar = false }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled {
+                showHoverBar = false
+                // Auto-hide Mac mouse cursor in Full Screen cinema mode (reappears immediately on mouse move)
+                if controller.isWindowFullScreen {
+                    NSCursor.setHiddenUntilMouseMoves(true)
+                }
+            }
         }
     }
 

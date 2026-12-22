@@ -13,8 +13,11 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
             }
             Divider()
-            Button("显示红果窗口") {
+            Button("显示红果窗口（0.1 秒唤醒）") {
                 controller.wakeFromStandby()
+            }
+            Button("老板键：静音秒藏 (⌥⌘H)") {
+                controller.enterStandby()
             }
             Button(controller.isWindowFullScreen ? "退出 macOS 全屏" : "进入 macOS 原生全屏") {
                 controller.toggleNativeFullScreen()
@@ -23,7 +26,7 @@ struct MenuBarView: View {
                 controller.toggleAlwaysOnTop()
             }
             Divider()
-            Button("从官网检查红果新版") {
+            Button(controller.availableUpdateVersion.map { "发现官网新版 v\($0) · 点击升级" } ?? "从官网检查红果新版") {
                 Task { await controller.checkAndUpdateFromOfficialSite() }
             }
             Button("重新连接显存画面") {

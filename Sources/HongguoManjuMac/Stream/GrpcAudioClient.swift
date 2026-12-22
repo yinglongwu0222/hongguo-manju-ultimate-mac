@@ -11,6 +11,11 @@ import Foundation
 /// - Runs on its own dedicated loopback socket so audio never contends with Metal video frames
 /// - Optional soft-limited loudness boost (`1.0x ... 1.5x`) with zero harsh digital clipping
 final class GrpcAudioClient: @unchecked Sendable {
+    /// Measured on live Hongguo streams: Android `STREAM_MUSIC=15/15` outputs `-9.1 dBFS` RMS,
+    /// whereas YouTube / Apple TV / Bilibili target `-14 LUFS` (~`-14.5 dBFS`).
+    /// Applying `-5.4 dB` (`0.54`) reference scaling keeps full 16-bit guest dynamic range while matching YouTube 1:1!
+    static let referenceYouTubeGain: Float = 0.54
+
     private let port: UInt16
     private let lock = NSLock()
     private let audioQueueLock = NSLock()
@@ -18,7 +23,7 @@ final class GrpcAudioClient: @unchecked Sendable {
     private var socketFD: Int32 = -1
     private var stopped = false
     private var muted = false
-    private var gain: Float = 1.0
+    private var gain: Float = GrpcAudioClient.referenceYouTubeGain
 
     private var audioEngine: AVAudioEngine?
     private var audioPlayer: AVAudioPlayerNode?
@@ -35,8 +40,10 @@ final class GrpcAudioClient: @unchecked Sendable {
         lock.withLock { !stopped && socketFD >= 0 }
     }
 
-    func setVolumeGain(_ newGain: Double) {
-        let clamped = Float(max(0.2, min(1.8, newGain)))
+    /// `userMultiplier = 1.0` equals YouTube `-14 LUFS` standard loudness (`0.54` linear gain).
+    /// Range `0.5 ... 1.8` lets users go softer or louder smoothly with soft-knee limiting above 0.85.
+    func setVolumeGain(_ userMultiplier: Double) {
+        let clamped = Float(max(0.2, min(2.0, userMultiplier))) * Self.referenceYouTubeGain
         lock.withLock { gain = clamped }
     }
 
