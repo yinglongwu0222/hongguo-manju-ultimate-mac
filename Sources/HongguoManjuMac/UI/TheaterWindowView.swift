@@ -22,8 +22,8 @@ struct TheaterWindowView: View {
                 videoClient: controller.videoClient,
                 controlClient: controller.controlClient,
                 androidRotation: controller.androidRotation,
-                fillMode: controller.isWindowFullScreen && controller.config.fillEntireScreenInFullScreen,
-                autoCropLandscape: controller.config.autoCropLandscapeTo169,
+                fillMode: controller.isWindowFullScreen && controller.config.landscapeDisplayMode == .fillScreen,
+                autoCropLandscape: controller.config.landscapeDisplayMode != .fitFull,
                 sharpenStrength: controller.config.enableCasSharpening ? Float(controller.config.casStrength) : 0,
                 onSmartBack: { controller.handleSmartBack() },
                 onToggleFullScreen: { controller.toggleNativeFullScreen() },
@@ -43,9 +43,16 @@ struct TheaterWindowView: View {
 
             if controller.state.isStreaming {
                 VStack {
-                    hoverControlBar
-                        .opacity(showHoverBar ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.18), value: showHoverBar)
+                    HStack {
+                        Spacer()
+                        hoverControlBar
+                            .opacity(showHoverBar ? 1 : 0)
+                            .allowsHitTesting(showHoverBar)
+                            .animation(.easeInOut(duration: 0.18), value: showHoverBar)
+                        if controller.isLandscapeVideo {
+                            Spacer()
+                        }
+                    }
                     Spacer()
                 }
             }
@@ -174,8 +181,6 @@ struct TheaterWindowView: View {
 
     private var hoverControlBar: some View {
         HStack(spacing: 6) {
-            Spacer()
-
             barIconButton(icon: "arrow.uturn.backward", help: "智能返回 (Esc / 右键)") {
                 controller.handleSmartBack()
             }
@@ -194,9 +199,9 @@ struct TheaterWindowView: View {
             }
             if controller.isWindowFullScreen {
                 barIconButton(
-                    icon: controller.config.fillEntireScreenInFullScreen ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
-                    active: controller.config.fillEntireScreenInFullScreen,
-                    help: "铺满整屏 / 16:9 原比例 (⌘E)"
+                    icon: controller.config.landscapeDisplayMode == .fitFull ? "aspectratio" : "rectangle.expand.vertical",
+                    active: controller.config.landscapeDisplayMode != .fitFull,
+                    help: "切换全屏画面比例：完整 / 16:9 / 铺满 (⌘E)"
                 ) {
                     controller.toggleVideoFillMode()
                 }
@@ -215,12 +220,12 @@ struct TheaterWindowView: View {
                 showSettings = true
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.45), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         .padding(.horizontal, 12)
         .padding(.top, controller.isWindowFullScreen ? 14 : 8)
-        .padding(.bottom, 10)
-        .background(
-            LinearGradient(colors: [.black.opacity(0.62), .clear], startPoint: .top, endPoint: .bottom)
-        )
     }
 
     private func barIconButton(icon: String, active: Bool = false, badge: Bool = false, help: String, action: @escaping () -> Void) -> some View {

@@ -92,8 +92,11 @@ struct SettingsSheet: View {
 
             Section("macOS 原生全屏与窗口") {
                 Toggle("点击剧内「全屏观看」自动切入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
-                Toggle("横屏全屏自动裁切左右留白至真 16:9 满宽（推荐）", isOn: $controller.config.autoCropLandscapeTo169)
-                Toggle("全屏时彻底无黑边铺满 16:10 屏幕（快捷键 ⌘E）", isOn: $controller.config.fillEntireScreenInFullScreen)
+                Picker("横屏全屏画面比例（⌘E 随时切换）", selection: $controller.config.landscapeDisplayMode) {
+                    ForEach(RuntimeConfig.LandscapeDisplayMode.allCases) { m in
+                        Text(m.title).tag(m)
+                    }
+                }
                 Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
                 Toggle("点红叉关闭窗口时后台静默待机（点击程序坞 0.1 秒秒开）", isOn: $controller.config.keepAliveInDockOnClose)
             }

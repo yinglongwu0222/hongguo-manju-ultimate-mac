@@ -516,19 +516,65 @@ final class InteractiveMetalView: MTKView {
     var onUserInteraction: (() -> Void)?
 
     private var isMouseDragging = false
+    private var lastMousePanelPoint: (x: Int, y: Int)?
     private var isTrackpadSwiping = false
+    private var trackpadAxisLock: Int = 0 // 0 = undecided, 1 = vertical, 2 = horizontal
+    private var trackpadAccumX: CGFloat = 0
+    private var trackpadAccumY: CGFloat = 0
     private var trackpadU: CGFloat = 0.5
     private var trackpadV: CGFloat = 0.5
     private var trackpadVelU: CGFloat = 0
     private var trackpadVelV: CGFloat = 0
+    private var trackpadAutoLiftWorkItem: DispatchWorkItem?
     private var lastWheelSwipeTime: TimeInterval = 0
     private var trackingArea: NSTrackingArea?
+    private var resignKeyObserver: NSObjectProtocol?
 
     override var acceptsFirstResponder: Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+        if let obs = resignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+            resignKeyObserver = nil
+        }
+        if let win = window {
+            resignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.releaseAllActiveTouches()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = resignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    /// Guarantees NO virtual finger (mouse or trackpad) can EVER stay stuck held down in Android InputReader!
+    func releaseAllActiveTouches() {
+        trackpadAutoLiftWorkItem?.cancel()
+        trackpadAutoLiftWorkItem = nil
+        if isMouseDragging {
+            isMouseDragging = false
+            if let pt = lastMousePanelPoint {
+                videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 0)
+            }
+            lastMousePanelPoint = nil
+        }
+        if isTrackpadSwiping {
+            isTrackpadSwiping = false
+            trackpadAxisLock = 0
+            if let renderer = frameRenderer {
+                let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+                videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 1)
+            }
+        }
     }
 
     override func updateTrackingAreas() {
@@ -605,41 +651,90 @@ final class InteractiveMetalView: MTKView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         onPointerActivity?()
+        // If trackpad finger #1 was still active, release it cleanly before starting mouse finger #0!
+        if isTrackpadSwiping {
+            releaseTrackpadFinger(applyFlingImpulse: false)
+        }
         guard let pt = panelPoint(from: event.locationInWindow) else { return }
         isMouseDragging = true
+        lastMousePanelPoint = pt
         videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isMouseDragging, let pt = panelPoint(from: event.locationInWindow) else { return }
-        videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
+        guard isMouseDragging else { return }
+        if let pt = panelPoint(from: event.locationInWindow) {
+            lastMousePanelPoint = pt
+            videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard isMouseDragging else { return }
         isMouseDragging = false
-        if let pt = panelPoint(from: event.locationInWindow) {
+        // CRITICAL: Always send pressure=0 using clamped/last point even if cursor drifted outside drawRect!
+        let liftPt = panelPoint(from: event.locationInWindow) ?? lastMousePanelPoint
+        lastMousePanelPoint = nil
+        if let pt = liftPt {
             videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 0)
             onUserInteraction?()
         }
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        releaseAllActiveTouches()
         onSmartBack?()
     }
 
-    /// 1:1 physical-scale MacBook Trackpad two-finger gesture with smooth velocity-projected flick release!
+    private func releaseTrackpadFinger(applyFlingImpulse: Bool) {
+        trackpadAutoLiftWorkItem?.cancel()
+        trackpadAutoLiftWorkItem = nil
+        guard isTrackpadSwiping, let renderer = frameRenderer, let videoClient else {
+            isTrackpadSwiping = false
+            trackpadAxisLock = 0
+            return
+        }
+        if applyFlingImpulse && (abs(trackpadVelV) > 0.008 || abs(trackpadVelU) > 0.008) {
+            trackpadU = max(0.01, min(0.99, trackpadU + trackpadVelU * 1.5))
+            trackpadV = max(0.01, min(0.99, trackpadV + trackpadVelV * 1.5))
+            let impulsePt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+            videoClient.sendPanelTouch(x: impulsePt.x, y: impulsePt.y, pressure: 512, identifier: 1)
+        }
+        let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
+        videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 1)
+        isTrackpadSwiping = false
+        trackpadAxisLock = 0
+        onUserInteraction?()
+    }
+
+    private func scheduleTrackpadAutoLift() {
+        trackpadAutoLiftWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.releaseTrackpadFinger(applyFlingImpulse: false)
+        }
+        trackpadAutoLiftWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    /// 1:1 physical-scale MacBook Trackpad two-finger gesture with axis locking (prevents horizontal wiggle breaking 选集 scroll!)
+    /// and bulletproof auto-lift so finger #1 can NEVER get stuck held down!
     override func scrollWheel(with event: NSEvent) {
         guard let renderer = frameRenderer, let videoClient else { return }
-        if !event.momentumPhase.isEmpty { return }
+
+        // CRITICAL: When macOS transitions to momentum phase, immediately lift any active virtual finger before ignoring momentum!
+        if !event.momentumPhase.isEmpty {
+            if isTrackpadSwiping {
+                releaseTrackpadFinger(applyFlingImpulse: true)
+            }
+            return
+        }
 
         if event.hasPreciseScrollingDeltas {
             let geom = renderer.activeDisplayGeometry(viewBounds: bounds)
-            // Scale relative to physical drawn view dimensions so finger movement feels 1:1 at any window size
             let normW = max(geom.drawRect.width, 320)
             let normH = max(geom.drawRect.height, 480)
-            let du = (event.scrollingDeltaX * 1.35) / normW
-            let dv = (event.scrollingDeltaY * 1.45) / normH
+            var du = (event.scrollingDeltaX * 1.35) / normW
+            var dv = (event.scrollingDeltaY * 1.45) / normH
 
             switch event.phase {
             case .began:
@@ -648,9 +743,13 @@ final class InteractiveMetalView: MTKView {
                 trackpadV = startUV.v
                 trackpadVelU = 0
                 trackpadVelV = 0
+                trackpadAxisLock = 0
+                trackpadAccumX = 0
+                trackpadAccumY = 0
                 isTrackpadSwiping = true
                 let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
                 videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
+                scheduleTrackpadAutoLift()
 
             case .changed:
                 if !isTrackpadSwiping {
@@ -659,41 +758,65 @@ final class InteractiveMetalView: MTKView {
                     trackpadV = startUV.v
                     trackpadVelU = 0
                     trackpadVelV = 0
+                    trackpadAxisLock = 0
+                    trackpadAccumX = 0
+                    trackpadAccumY = 0
                     isTrackpadSwiping = true
                     let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
                     videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
                 }
+
+                // Decide axis lock once finger moves > 4pt so vertical scrolling in 选集/comments never drifts sideways!
+                if trackpadAxisLock == 0 {
+                    trackpadAccumX += abs(event.scrollingDeltaX)
+                    trackpadAccumY += abs(event.scrollingDeltaY)
+                    if trackpadAccumY > 4 && trackpadAccumY > trackpadAccumX * 1.4 {
+                        trackpadAxisLock = 1 // Vertical lock
+                    } else if trackpadAccumX > 4 && trackpadAccumX > trackpadAccumY * 1.4 {
+                        trackpadAxisLock = 2 // Horizontal lock
+                    }
+                }
+                if trackpadAxisLock == 1 { du = 0 }
+                else if trackpadAxisLock == 2 { dv = 0 }
+
                 trackpadVelU = trackpadVelU * 0.4 + du * 0.6
                 trackpadVelV = trackpadVelV * 0.4 + dv * 0.6
                 trackpadU = max(0.01, min(0.99, trackpadU + du))
                 trackpadV = max(0.01, min(0.99, trackpadV + dv))
                 let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
                 videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 1)
+                scheduleTrackpadAutoLift()
 
             case .ended, .cancelled:
                 if isTrackpadSwiping {
-                    // Inject a brief velocity-projected release impulse so Android VelocityTracker gives buttery native fling!
-                    if abs(trackpadVelV) > 0.008 || abs(trackpadVelU) > 0.008 {
-                        trackpadU = max(0.01, min(0.99, trackpadU + trackpadVelU * 1.6))
-                        trackpadV = max(0.01, min(0.99, trackpadV + trackpadVelV * 1.6))
-                        let impulsePt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
-                        videoClient.sendPanelTouch(x: impulsePt.x, y: impulsePt.y, pressure: 512, identifier: 1)
-                    }
-                    let pt = renderer.panelPoint(fromLogicalU: trackpadU, v: trackpadV)
-                    videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 0, identifier: 1)
-                    isTrackpadSwiping = false
+                    releaseTrackpadFinger(applyFlingImpulse: event.phase == .ended)
                 }
+
             default:
                 break
             }
         } else {
             let now = Date().timeIntervalSinceReferenceDate
-            guard now - lastWheelSwipeTime > 0.28, abs(event.scrollingDeltaY) > 0.1 else { return }
+            guard now - lastWheelSwipeTime > 0.25, abs(event.scrollingDeltaY) > 0.1 else { return }
             lastWheelSwipeTime = now
-            if event.scrollingDeltaY < 0 {
-                sendHardwareSwipe(fromV: 0.78, toV: 0.22)
-            } else {
-                sendHardwareSwipe(fromV: 0.24, toV: 0.78)
+            // Support mouse wheel scrolling at the cursor's current X position (so hovering over 选集 scrolls 选集, not the video!)
+            let startUV = logicalUV(from: event.locationInWindow) ?? (0.5, 0.5)
+            let targetU = startUV.u
+            let fromV: CGFloat = event.scrollingDeltaY < 0 ? 0.72 : 0.28
+            let toV: CGFloat = event.scrollingDeltaY < 0 ? 0.28 : 0.72
+            DispatchQueue.global(qos: .userInteractive).async {
+                let steps = 8
+                let start = renderer.panelPoint(fromLogicalU: targetU, v: fromV)
+                videoClient.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
+                for s in 1...steps {
+                    usleep(12_000)
+                    let t = CGFloat(s) / CGFloat(steps)
+                    let v = fromV + (toV - fromV) * t
+                    let pt = renderer.panelPoint(fromLogicalU: targetU, v: v)
+                    videoClient.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
+                }
+                let end = renderer.panelPoint(fromLogicalU: targetU, v: toV)
+                videoClient.sendPanelTouch(x: end.x, y: end.y, pressure: 0, identifier: 2)
             }
         }
     }

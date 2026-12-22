@@ -27,6 +27,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     private var mmapFD: Int32 = -1
     private var mmapPtr: UnsafeMutableRawPointer?
     private var mmapPath: String = ""
+    private var inputStreamId: UInt32 = 3
     private var stopped = false
     private var hasNotifiedFirstFrame = false
 
@@ -74,6 +75,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             self.mmapPtr = ptr
             self.mmapPath = path
             self.socketFD = sfd
+            self.inputStreamId = 3
             self.stopped = false
             self.hasNotifiedFirstFrame = false
         }
@@ -114,10 +116,10 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         if !path.isEmpty { unlink(path) }
     }
 
-    /// Injects a hardware keyboard keypress via HTTP/2 Stream 3 (`InputEvent { KeyboardEvent key_event = 1 }`).
+    /// Injects a hardware keyboard keypress via HTTP/2 input stream (`InputEvent { KeyboardEvent key_event = 1 }`).
     /// Evdev keycodes: Back = 158, Enter = 28, Backspace = 14, MediaPause = 119, VolumeUp = 115.
     func sendHardwareKey(evdevCode: Int) {
-        let fd = lock.withLock { stopped ? Int32(-1) : socketFD }
+        let (fd, sid) = lock.withLock { (stopped ? Int32(-1) : socketFD, inputStreamId) }
         guard fd >= 0 else { return }
 
         // KeyboardEvent { codeType = Evdev(1) (field 1), eventType = keypress(2) (field 2), keyCode = evdevCode (field 3) }
@@ -135,23 +137,23 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         grpcFrame.append(iePB)
 
         var frame = Data(capacity: 9 + grpcFrame.count)
-        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: 3, payload: grpcFrame)
+        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
         _ = sendAllLocked(fd: fd, data: frame)
     }
 
-    /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 Stream 3.
+    /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 input stream.
     /// Coordinates `(x, y)` are in natural (unrotated) physical panel pixels — 100% accurate in EVERY rotation (`0°/90°/180°/270°`)!
     func sendPanelTouch(x: Int, y: Int, pressure: Int, identifier: Int = 0) {
-        let fd = lock.withLock { stopped ? Int32(-1) : socketFD }
+        let (fd, sid) = lock.withLock { (stopped ? Int32(-1) : socketFD, inputStreamId) }
         guard fd >= 0 else { return }
 
-        let cx = max(0, x)
-        let cy = max(0, y)
+        let cx = max(1, x)
+        let cy = max(1, y)
 
         // Touch { x = 1, y = 2, identifier = 3, pressure = 4 }
         var touchPB = Data()
-        if cx > 0 { touchPB.append(0x08); appendVarint(&touchPB, UInt64(cx)) }
-        if cy > 0 { touchPB.append(0x10); appendVarint(&touchPB, UInt64(cy)) }
+        touchPB.append(0x08); appendVarint(&touchPB, UInt64(cx))
+        touchPB.append(0x10); appendVarint(&touchPB, UInt64(cy))
         if identifier > 0 { touchPB.append(0x18); appendVarint(&touchPB, UInt64(identifier)) }
         if pressure > 0 { touchPB.append(0x20); appendVarint(&touchPB, UInt64(pressure)) }
 
@@ -171,8 +173,27 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         grpcFrame.append(iePB)
 
         var frame = Data(capacity: 9 + grpcFrame.count)
-        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: 3, payload: grpcFrame)
+        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
         _ = sendAllLocked(fd: fd, data: frame)
+    }
+
+    /// Re-opens a fresh client-streaming `streamInputEvent` HTTP/2 stream if the server ever reset the previous one.
+    private func reopenInputStream(fd: Int32) {
+        let newSid: UInt32 = lock.withLock {
+            inputStreamId += 2
+            return inputStreamId
+        }
+        var out = Data()
+        var hpack = Data()
+        hpack.append(0x83) // :method: POST
+        hpack.append(0x86) // :scheme: http
+        appendHPACKLiteral(&hpack, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamInputEvent")
+        appendHPACKLiteral(&hpack, indexedName: 1, value: "127.0.0.1:\(port)")
+        appendHPACKLiteral(&hpack, indexedName: 31, value: "application/grpc")
+        appendHPACKNewHeader(&hpack, name: "te", value: "trailers")
+        appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: newSid, payload: hpack)
+        _ = sendAllLocked(fd: fd, data: out)
+        onLog?("[MetalMmap] 触控通道已自动无感重连（stream \(newSid)）")
     }
 
     // MARK: - Minimal Cleartext HTTP/2 (h2c) Client
@@ -294,7 +315,10 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 }
 
             case 0x03, 0x07: // RST_STREAM or GOAWAY
-                if type == 0x07 || streamId == 1 {
+                let curInputSid = lock.withLock { inputStreamId }
+                if type == 0x03 && streamId == curInputSid && !isStopped() {
+                    reopenInputStream(fd: fd)
+                } else if type == 0x07 || streamId == 1 {
                     onLog?("[MetalMmap] 收到流终止帧 type=\(type) stream=\(streamId)")
                 }
 

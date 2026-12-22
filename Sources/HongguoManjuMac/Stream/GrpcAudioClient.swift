@@ -28,6 +28,7 @@ final class GrpcAudioClient: @unchecked Sendable {
     private var audioEngine: AVAudioEngine?
     private var audioPlayer: AVAudioPlayerNode?
     private var audioFormat: AVAudioFormat?
+    private var configChangeObserver: NSObjectProtocol?
     private var queuedBuffers: Int = 0
 
     var onLog: ((String) -> Void)?
@@ -104,23 +105,53 @@ final class GrpcAudioClient: @unchecked Sendable {
             try engine.start()
             player.play()
             audioQueueLock.withLock { queuedBuffers = 0 }
+            let obs = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: nil
+            ) { [weak self] _ in
+                self?.recoverAudioEngineAfterRouteChange()
+            }
             lock.withLock {
                 self.audioEngine = engine
                 self.audioPlayer = player
                 self.audioFormat = format
+                self.configChangeObserver = obs
             }
         } catch {
             onLog?("[GrpcAudio] 音频引擎启动失败：\(error.localizedDescription)")
         }
     }
 
+    /// Seamlessly recovers audio output when user connects/disconnects AirPods or Bluetooth speakers!
+    private func recoverAudioEngineAfterRouteChange() {
+        guard !isStopped() else { return }
+        let (engine, player, isMuted) = lock.withLock { (audioEngine, audioPlayer, muted) }
+        guard let engine, let player else { return }
+        do {
+            if !engine.isRunning {
+                try engine.start()
+            }
+            if !player.isPlaying {
+                player.play()
+            }
+            player.volume = isMuted ? 0.0 : 1.0
+        } catch {
+            onLog?("[GrpcAudio] 切换音频设备后自动恢复引擎")
+            teardownAudioEngine()
+            setupAudioEngine()
+        }
+    }
+
     private func teardownAudioEngine() {
-        let (engine, player) = lock.withLock { () -> (AVAudioEngine?, AVAudioPlayerNode?) in
+        let (engine, player, obs) = lock.withLock { () -> (AVAudioEngine?, AVAudioPlayerNode?, NSObjectProtocol?) in
             let e = audioEngine; audioEngine = nil
             let p = audioPlayer; audioPlayer = nil
+            let o = configChangeObserver; configChangeObserver = nil
             audioFormat = nil
-            return (e, p)
+            return (e, p, o)
         }
+        if let obs { NotificationCenter.default.removeObserver(obs) }
         player?.stop()
         engine?.stop()
         audioQueueLock.withLock { queuedBuffers = 0 }

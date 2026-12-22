@@ -248,7 +248,9 @@ final class HongguoController: ObservableObject {
         interactionCheckTask?.cancel()
         audioClient.setMuted(true)
         audioClient.stop()
-        videoClient.sendHardwareKey(evdevCode: 119) // KEY_PAUSE
+        if let serial = activeSerial, let adb = cli.findADB() {
+            Task { _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "input", "keyevent", "127"], timeoutSeconds: 4) }
+        }
         metalRenderer.setDisplayLinkPaused(true)
         videoClient.stop()
         stopSleepAssertion()
@@ -416,9 +418,9 @@ final class HongguoController: ObservableObject {
     }
 
     func toggleVideoFillMode() {
-        config.fillEntireScreenInFullScreen.toggle()
+        config.landscapeDisplayMode = config.landscapeDisplayMode.next
         config.save()
-        showToast(config.fillEntireScreenInFullScreen ? "全屏：零黑边铺满整屏" : "全屏：16:9 完整原比例")
+        showToast(config.landscapeDisplayMode.shortToast)
     }
 
     func nextEpisode() { sendHardwareSwipe(fromV: 0.78, toV: 0.22) }

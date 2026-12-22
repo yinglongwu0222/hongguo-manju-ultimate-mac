@@ -1,6 +1,6 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端 v3.0 (True Zero-Copy Metal + Direct gRPC Audio).
+/// Centralized configuration for 红果漫剧 macOS 专用客户端 v3.2.
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -13,8 +13,7 @@ struct RuntimeConfig: Codable, Equatable {
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    /// All 3 presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos,
-    /// while our Apple Metal fragment shader crops landscape frames to exact 16:9 edge-to-edge with zero black boxes!
+    /// All 3 presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos.
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
         case fhd189 = "1080x2160"
         case hdPlus189 = "900x1800"
@@ -51,13 +50,44 @@ struct RuntimeConfig: Codable, Equatable {
         }
     }
 
+    /// Landscape Full Screen framing mode (cycle anytime with `⌘E`):
+    /// - `fitFull` (default): Shows 100% of the 18:9 landscape UI so 选集 column 4, close `X`, and danmaku are NEVER clipped!
+    /// - `crop169`: Crops the left/right 5.5% margins for a larger 16:9 cinema picture while watching (no side drawer open).
+    /// - `fillScreen`: Zero-black-bar fill across the entire 16:10 MacBook display.
+    enum LandscapeDisplayMode: String, Codable, CaseIterable, Identifiable {
+        case fitFull = "fitFull"
+        case crop169 = "crop169"
+        case fillScreen = "fillScreen"
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .fitFull: return "完整显示（推荐 · 选集 4 列与弹幕零裁切）"
+            case .crop169: return "16:9 影院放大（裁除左右边距）"
+            case .fillScreen: return "铺满 16:10 整屏（零上下黑边）"
+            }
+        }
+        var shortToast: String {
+            switch self {
+            case .fitFull: return "全屏：完整显示（选集与弹幕零裁切）"
+            case .crop169: return "全屏：16:9 影院放大"
+            case .fillScreen: return "全屏：铺满整屏（零黑边）"
+            }
+        }
+        var next: LandscapeDisplayMode {
+            switch self {
+            case .fitFull: return .crop169
+            case .crop169: return .fillScreen
+            case .fillScreen: return .fitFull
+            }
+        }
+    }
+
     static var recommendedCores: Int {
         let total = ProcessInfo.processInfo.activeProcessorCount
         return max(4, min(8, total - 2))
     }
 
-    /// 900×1800 @ 350dpi delivers razor-sharp uncompressed Retina visuals with 31% less GPU pixel bandwidth (~50+ FPS),
-    /// while preserving the native「全屏观看」button; users can switch to 1080P or 720P anytime in Settings.
     var resolution: ResolutionPreset = .hdPlus189
     var enableAudio: Bool = true
     var volumeBoost: Double = 1.0 // 1.0 = YouTube -14 LUFS standard loudness
@@ -68,8 +98,7 @@ struct RuntimeConfig: Codable, Equatable {
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
-    var autoCropLandscapeTo169: Bool = true
-    var fillEntireScreenInFullScreen: Bool = false
+    var landscapeDisplayMode: LandscapeDisplayMode = .fitFull
     var keepAliveInDockOnClose: Bool = true
 
     init() {}
@@ -86,8 +115,7 @@ struct RuntimeConfig: Codable, Equatable {
         gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
         autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true
-        autoCropLandscapeTo169 = try c.decodeIfPresent(Bool.self, forKey: .autoCropLandscapeTo169) ?? true
-        fillEntireScreenInFullScreen = try c.decodeIfPresent(Bool.self, forKey: .fillEntireScreenInFullScreen) ?? false
+        landscapeDisplayMode = try c.decodeIfPresent(LandscapeDisplayMode.self, forKey: .landscapeDisplayMode) ?? .fitFull
         keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? true
     }
 
