@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="红果漫剧"
 BIN_NAME="HongguoManjuMac"
-VERSION="${VERSION:-3.6.0}"
+VERSION="${VERSION:-3.5.1}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"

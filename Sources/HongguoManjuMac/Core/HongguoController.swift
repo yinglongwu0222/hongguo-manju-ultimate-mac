@@ -47,11 +47,6 @@ final class HongguoController: ObservableObject {
 
     private var activeSerial: String?
     private var emulatorProcess: Process?
-    func playbackResources() -> PlaybackResources? {
-        guard let emulatorProcess, emulatorProcess.isRunning else { return nil }
-        return PlaybackResources.sample(emulatorPID: emulatorProcess.processIdentifier)
-    }
-
     private var sleepActivity: NSObjectProtocol?
     private var watchdogTask: Task<Void, Never>?
     private var interactionCheckTask: Task<Void, Never>?
@@ -79,9 +74,6 @@ final class HongguoController: ObservableObject {
     private var sleeping = false
     private var isBackingUp = false
     private var standbyTask: Task<Void, Never>?
-    private var autoStandbyTask: Task<Void, Never>?
-    private var unloadTask: Task<Void, Never>?
-    private var unloadingGuest: EmulatorShutdown?
     private var lastDisconnect: Date?
     private var toastTask: Task<Void, Never>?
 
@@ -126,12 +118,6 @@ final class HongguoController: ObservableObject {
         let center = NotificationCenter.default
         windowObservers.forEach { center.removeObserver($0) }
         windowObservers.removeAll()
-        for event in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                      NSWindow.didChangeOcclusionStateNotification] {
-            windowObservers.append(center.addObserver(forName: event, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.visibilityChanged() }
-            })
-        }
         windowObservers.append(center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.enteredForLandscape, !self.isLandscapeVideo else { return }
@@ -176,7 +162,6 @@ final class HongguoController: ObservableObject {
             NSCursor.setHiddenUntilMouseMoves(false)
         }
         metalRenderer.requestRedraw()
-        visibilityChanged()
         if let next {
             Task { @MainActor [weak self] in self?.setFullScreen(next) }
         }
@@ -231,7 +216,7 @@ final class HongguoController: ObservableObject {
     // MARK: - Launch Pipeline
 
     func launchTheater() async {
-        guard !isLaunching, !isTerminating, unloadingGuest == nil else { return }
+        guard !isLaunching, !isTerminating else { return }
         isLaunching = true
         defer {
             isLaunching = false
@@ -361,8 +346,6 @@ final class HongguoController: ObservableObject {
     }
 
     private func stopMedia() {
-        autoStandbyTask?.cancel()
-        autoStandbyTask = nil
         mediaGeneration += 1
         isTextInputActive = false
         qualityTask?.cancel()
@@ -372,6 +355,7 @@ final class HongguoController: ObservableObject {
         interactionCheckTask?.cancel()
         updateTask?.cancel()
         stopAudio()
+        metalRenderer.setDisplayLinkPaused(true)
         videoClient.stop()
         stopSleepAssertion()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -405,6 +389,9 @@ final class HongguoController: ObservableObject {
             try await videoClient.start()
         }
         guard isActive(id) else { throw CancellationError() }
+        // Warm the actual drawable below the launch overlay. An early gRPC
+        // reply may be Android's launcher, or a cleared, not yet presented surface.
+        metalRenderer.setDisplayLinkPaused(false)
         guard await ready else {
             throw NSError(domain: "HongguoManju", code: 7010, userInfo: [
                 NSLocalizedDescriptionKey: "红果漫剧没有成功打开，请重试。"
@@ -444,7 +431,6 @@ final class HongguoController: ObservableObject {
         startDisplayAndKioskWatchdog()
         updateNowPlayingInfo()
         appendLog("Metal 画面已连接")
-        visibilityChanged()
     }
 
     // Negotiate audio independently. The video surface and input survive audio failures.
@@ -493,89 +479,18 @@ final class HongguoController: ObservableObject {
         }
     }
 
-    private var autoPauseDelay: Duration? {
-        guard let window = mainWindow else { return nil }
-        return config.backgroundPolicy.pauseDelay(
-            hidden: NSApp.isHidden, minimized: window.isMiniaturized,
-            visible: window.occlusionState.contains(.visible),
-            pauseWhenCovered: config.pauseWhenCovered
-        )
-    }
-
-    private var canAutoPause: Bool {
-        state.isStreaming && !isInStandby && !isTerminating && !isCheckingUpdate &&
-            !isBackingUp && !isInstalling && !sleeping && transition.destination == nil
-    }
-
-    func visibilityChanged() {
-        autoStandbyTask?.cancel()
-        autoStandbyTask = nil
-        guard let delay = autoPauseDelay else {
-            // A manual standby owns the hidden app even when background
-            // playback is enabled. Only a restored window may resume it.
-            if !NSApp.isHidden && mainWindow?.isMiniaturized == false { resumeStandbyIfNeeded() }
-            return
-        }
-        guard canAutoPause else { return }
-        autoStandbyTask = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, self.canAutoPause, self.autoPauseDelay != nil else { return }
-            self.beginStandby(automatic: true)
-        }
-    }
-
     func enterStandby() {
-        beginStandby(automatic: false)
-    }
-
-    private func beginStandby(automatic: Bool) {
         guard !isInStandby, !isTerminating else { return }
         isInStandby = true
         suspendedPlayback = state.isStreaming
         // Hiding the entire app also leaves its native full-screen Space.
         // Ordering out just the window can strand the user in an empty Space.
         NSCursor.setHiddenUntilMouseMoves(false)
-        // Keep the minimized window in the Dock for one-click restoration.
-        if !automatic { NSApp.hide(nil) }
+        NSApp.hide(nil)
         if suspendedPlayback { state = .launching("正在恢复播放…") }
         stopMedia()
         if suspendedPlayback || !isLaunching { pauseGuestForStandby() }
         appendLog("待机中，音视频与防休眠已停止")
-        if let delay = config.backgroundPolicy.unloadDelay(automatic: automatic) {
-            let session = mediaGeneration
-            unloadTask = Task { [weak self] in
-                do { try await Task.sleep(for: delay) } catch { return }
-                await self?.standbyTask?.value
-                guard let self, !Task.isCancelled, self.mediaGeneration == session,
-                      self.isInStandby, self.autoPauseDelay != nil, !self.isTerminating,
-                      self.config.backgroundPolicy == .release, !self.isBackingUp,
-                      !self.isInstalling, !self.isCheckingUpdate else { return }
-                self.unloadGuest()
-            }
-        }
-    }
-
-    /// Reuse the normal verified sync/quit path. A reopen or quit arriving
-    /// mid-shutdown joins this job instead of racing it with another emulator.
-    private func unloadGuest() {
-        guard unloadingGuest == nil, let serial = activeSerial else { return }
-        suspendedPlayback = false
-        let job = EmulatorShutdown(cli: cli, serial: serial, process: emulatorProcess)
-        unloadingGuest = job
-        emulatorProcess = nil
-        activeSerial = nil
-        job.whenFinished { [weak self] in
-            guard let self else { return }
-            self.unloadingGuest = nil
-            guard !self.isTerminating else { return }
-            self.appendLog("长时间待机，已关闭模拟器")
-            if !self.isInStandby {
-                Task { [weak self] in
-                    guard let self, !self.isInStandby else { return }
-                    await self.launchTheater()
-                }
-            }
-        }
     }
 
     private func pauseGuestForStandby() {
@@ -599,20 +514,13 @@ final class HongguoController: ObservableObject {
         guard !isTerminating else { return }
         resumeStandbyIfNeeded()
         if NSApp.isHidden { NSApp.unhide(nil) }
-        if mainWindow?.isMiniaturized == true { mainWindow?.deminiaturize(nil) }
         NSApp.activate()
         mainWindow?.makeKeyAndOrderFront(nil)
     }
 
     func resumeStandbyIfNeeded() {
         guard isInStandby, !isTerminating else { return }
-        unloadTask?.cancel()
-        unloadTask = nil
         isInStandby = false
-        if unloadingGuest != nil {
-            state = .launching("正在完成上次保存…")
-            return
-        }
         // A boot still in progress will enter connectMedia itself.
         if suspendedPlayback {
             Task { await reconnectMedia() }
@@ -653,7 +561,7 @@ final class HongguoController: ObservableObject {
     }
 
     func restartKernelAndStream() async {
-        guard !isLaunching, !isTerminating, unloadingGuest == nil else { return }
+        guard !isLaunching, !isTerminating else { return }
         stopMedia()
         let id = mediaGeneration
         state = .launching("正在同步保存账户数据并应用新配置...")
@@ -681,15 +589,10 @@ final class HongguoController: ObservableObject {
         isTerminating = true
         isInStandby = true
         standbyTask?.cancel()
-        unloadTask?.cancel()
         toastTask?.cancel()
         NSCursor.setHiddenUntilMouseMoves(false)
         if !NSApp.isHidden { NSApp.hide(nil) }
         stopMedia()
-        if let unloadingGuest {
-            shutdown = unloadingGuest
-            return unloadingGuest
-        }
         guard emulatorProcess != nil || activeSerial != nil else { return nil }
         let job = EmulatorShutdown(cli: cli, serial: activeSerial, process: emulatorProcess)
         shutdown = job
@@ -850,7 +753,6 @@ final class HongguoController: ObservableObject {
     func saveConfig() {
         if !config.enableAudio { isMuted = false }
         config.save()
-        visibilityChanged()
         audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
         metalRenderer.sharpenStrength = config.enableCasSharpening ? Float(config.casStrength) : 0
         if state.isStreaming, !isInStandby, let serial = activeSerial,
@@ -900,10 +802,7 @@ final class HongguoController: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollDisplayAndKioskState()
-                // User input still schedules immediate rotation/focus probes.
-                // Recheck a launcher handoff promptly, but leave stable playback alone.
-                let seconds = self.repeatedLauncher ? 1 : (self.isTextInputActive ? 3 : 8)
-                try? await Task.sleep(for: .seconds(seconds), tolerance: .milliseconds(300))
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
@@ -1068,7 +967,6 @@ final class HongguoController: ObservableObject {
         await task.value
         isCheckingUpdate = false
         updateTask = nil
-        visibilityChanged()
     }
 
     private func performAPKUpdate(local: URL?, serial: String, id: Int) async {
@@ -1162,10 +1060,7 @@ final class HongguoController: ObservableObject {
             return
         }
         isBackingUp = true
-        defer {
-            isBackingUp = false
-            visibilityChanged()
-        }
+        defer { isBackingUp = false }
         showToast("正在同步并备份账户数据…")
 
         let serial = activeSerial
@@ -1294,7 +1189,7 @@ final class HongguoController: ObservableObject {
     private func startSleepAssertion() {
         guard sleepActivity == nil else { return }
         sleepActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.idleDisplaySleepDisabled],
+            options: [.idleDisplaySleepDisabled, .userInitiated, .latencyCritical],
             reason: "正在观看红果漫剧"
         )
     }

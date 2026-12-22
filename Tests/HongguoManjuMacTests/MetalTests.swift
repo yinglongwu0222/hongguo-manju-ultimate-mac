@@ -101,56 +101,6 @@ final class MetalTests: XCTestCase {
         }
     }
 
-    func testExactRepeatNeedsNoDrawButOneChangedCornerDoes() throws {
-        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Requires Metal")
-        for width in [18, 64] { // Padded and aligned linear textures.
-            let renderer = MetalFrameRenderer()
-            renderer.sharpenStrength = 0
-            let height = width * 2
-            let count = width * height * 4
-            let ptr = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 16)
-            defer { ptr.deallocate() }
-            memset(ptr, 80, count)
-            renderer.attachMmap(pointer: ptr, length: count)
-            defer { renderer.detachMmap() }
-            func upload(_ sequence: UInt32) {
-                renderer.uploadFrame(.init(width: width, height: height, rotation: 0, sequence: sequence,
-                                           bytes: ptr, byteCount: count))
-            }
-            upload(1)
-            let first = try render(renderer, width: width, height: height)
-            upload(2)
-            XCTAssertEqual(renderer.stats().unchanged, 1)
-            XCTAssertEqual(renderer.stats().dropped, 0)
-            // Redraws requested by the window still work with a static source.
-            renderer.requestRedraw()
-            XCTAssertEqual(try render(renderer, width: width, height: height), first)
-            ptr.storeBytes(of: UInt8(201), toByteOffset: count - 4, as: UInt8.self)
-            upload(3)
-            XCTAssertEqual(renderer.stats().unchanged, 1)
-            let last = try render(renderer, width: width, height: height)
-            XCTAssertEqual(last[count - 2], 201)
-            renderer.detachMmap()
-            renderer.attachMmap(pointer: ptr, length: count)
-            upload(4)
-            XCTAssertEqual(renderer.stats().unchanged, 0)
-            XCTAssertEqual(try render(renderer, width: width, height: height), last)
-        }
-    }
-
-    func testSamePixelsAfterRotationStillSwitchToNewOrientation() throws {
-        try withPanel { renderer, upload in
-            upload(111)
-            _ = try render(renderer, width: 18, height: 36)
-            renderer.beginRotationTransition()
-            renderer.androidRotation = 1
-            upload(111)
-            XCTAssertEqual(renderer.stats().unchanged, 0)
-            XCTAssertEqual(renderer.activeDisplayGeometry(viewBounds: .zero).rotationMode, 1)
-            _ = try render(renderer, width: 36, height: 18)
-        }
-    }
-
     func testColdLaunchRecognizesEmptySurfacesButPreservesDimContent() throws {
         try withPanel { renderer, upload in
             XCTAssertTrue(renderer.isBlankLaunchSurface())

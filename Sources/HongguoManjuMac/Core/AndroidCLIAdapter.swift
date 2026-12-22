@@ -387,7 +387,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         let overrides: [String: String] = [
             "hw.cpu.ncore": "\(config.cpuCores)",
             "hw.ramSize": "\(config.ramMB)",
-            "vm.heapSize": config.ramMB <= 3072 ? "512" : "768",
+            "vm.heapSize": "768",
             "hw.gpu.enabled": "yes",
             "hw.gpu.mode": config.gpuMode,
             "hw.lcd.width": "\(config.resolution.width)",
@@ -857,6 +857,16 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     func gracefulStopEmulator(serial: String) async {
         guard let adb = findADB(), await isDedicatedEmulator(serial: serial, adb: adb) else { return }
         _ = try? await run(executable: adb, arguments: ["-s", serial, "emu", "kill"], timeoutSeconds: 15)
+    }
+
+    func queryEmulatorResourceUsage() async -> (cpuPercent: Double, ramMB: Int)? {
+        guard let match = try? await run(executable: "/usr/bin/pgrep", arguments: ["-u", "\(geteuid())", "-f", qemuProcessPattern], timeoutSeconds: 3),
+              let pid = match.stdout.split(whereSeparator: \.isWhitespace).first,
+              let res = try? await run(executable: "/bin/ps", arguments: ["-o", "pcpu=,rss=", "-p", String(pid)], timeoutSeconds: 3),
+              res.isSuccess else { return nil }
+        let parts = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
+        guard parts.count >= 2, let cpu = Double(parts[0]), let rssKB = Int(parts[1]) else { return nil }
+        return (cpu, rssKB / 1024)
     }
 
     private func firstExecutable(_ candidates: [String]) -> String? {

@@ -12,8 +12,6 @@ struct SettingsSheet: View {
     @State private var page: Page = .playback
     @State private var savedConfig: RuntimeConfig?
     @State private var copied = false
-    @State private var resourceSummary: String?
-    @State private var videoSummary: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -146,20 +144,12 @@ struct SettingsSheet: View {
                 Picker("横屏画面比例", selection: $controller.config.landscapeDisplayMode) {
                     ForEach(RuntimeConfig.LandscapeDisplayMode.allCases) { Text($0.title).tag($0) }
                 }
-                Picker("隐藏或最小化后", selection: $controller.config.backgroundPolicy) {
-                    ForEach(RuntimeConfig.BackgroundPolicy.allCases) { Text($0.title).tag($0) }
-                }
-                .onChange(of: controller.config.backgroundPolicy) { _, _ in saveChanges() }
-                if controller.config.backgroundPolicy != .play {
-                    Toggle("窗口完全被遮住 5 秒后也待机", isOn: $controller.config.pauseWhenCovered)
-                        .onChange(of: controller.config.pauseWhenCovered) { _, _ in saveChanges() }
-                }
                 Toggle("窗口置顶", isOn: $controller.config.alwaysOnTop)
                     .onChange(of: controller.config.alwaysOnTop) { _, _ in saveChanges() }
             } header: {
                 heading("窗口与全屏", "macwindow")
             } footer: {
-                Text("待机会暂停播放。释放内存后，再打开窗口会重新启动红果，可能回到首页。")
+                Text("完整显示可保留选集和弹幕。放大或铺满时可能裁去部分边缘。")
             }
 
             Section {
@@ -211,34 +201,28 @@ struct SettingsSheet: View {
                     ForEach(RuntimeConfig.ResolutionPreset.allCases) { Text($0.title).tag($0) }
                 }
                 Picker("处理器", selection: $controller.config.cpuCores) {
-                    ForEach(Set([2, 4, 6, 8, controller.config.cpuCores]).sorted(), id: \.self) { count in
+                    ForEach(Set([4, 6, 8, controller.config.cpuCores]).sorted(), id: \.self) { count in
                         Text("\(count) 核").tag(count)
                     }
                 }
                 Picker("内存", selection: $controller.config.ramMB) {
-                    ForEach(Set([2560, 3072, 4096, 6144, 8192, controller.config.ramMB]).sorted(), id: \.self) { mb in
-                        Text(mb == 2560 ? "2.5 GB（推荐）" : mb % 1024 == 0 ? "\(mb / 1024) GB" : "\(mb) MB").tag(mb)
-                    }
+                    Text("6 GB（推荐）").tag(6144)
+                    Text("8 GB").tag(8192)
                 }
                 LabeledContent("Android 预编译") {
                     Text(controller.compilationStatus)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    Button("使用推荐配置") { controller.config.useRecommendedResources() }
-                    Spacer()
-                    Button("应用并重启模拟器") {
-                        finish()
-                        Task { await controller.restartKernelAndStream() }
-                    }
-                    .buttonStyle(.borderedProminent)
+                Button("应用并重启模拟器") {
+                    finish()
+                    Task { await controller.restartKernelAndStream() }
                 }
                 .disabled(!controller.state.isStreaming || controller.isCheckingUpdate)
             } header: {
                 heading("画布与性能", "cpu")
             } footer: {
-                Text("推荐 900 × 1800、2 核、2.5 GB。内存值仅指分配给 Android 的容量。重启模拟器后生效，剧集清晰度可在播放器内选择。")
+                Text("画布影响界面精细度，剧集清晰度需在播放器内选择。本组更改在重启模拟器后生效。")
             }
 
             Section {
@@ -287,35 +271,14 @@ struct SettingsSheet: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(diagnostics, id: \.self) { line in Text(verbatim: line) }
-            }
-            .font(.callout.monospacedDigit())
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-            .task(id: controller.isInStandby) {
-                resourceSummary = nil
-                videoSummary = nil
-                guard !controller.isInStandby else { return }
-                var previous = controller.playbackResources()
-                var frames = controller.metalRenderer.stats().presented
-                var time = ProcessInfo.processInfo.systemUptime
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    let current = controller.playbackResources()
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let count = controller.metalRenderer.stats().presented
-                    if let previous, let current, let cpu = current.cpuPercent(since: previous) {
-                        resourceSummary = String(format: "客户端与模拟器合计 · CPU %.1f%% · 内存 %.2f GiB",
-                                                 cpu, Double(current.footprint) / 1_073_741_824)
-                    } else { resourceSummary = nil }
-                    videoSummary = count >= frames && now > time
-                        ? String(format: "绘制 %.1f 帧/秒", Double(count - frames) / (now - time)) : nil
-                    frames = count
-                    time = now
-                    previous = current
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(diagnostics, id: \.self) { line in Text(verbatim: line) }
                 }
+                .font(.callout.monospacedDigit())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             }
 
             HStack {
@@ -353,11 +316,9 @@ struct SettingsSheet: View {
 
     private var diagnostics: [String] {
         let video = controller.metalRenderer.stats()
-        var lines = [String]()
-        if let resourceSummary { lines.append(resourceSummary) }
-        let rate = videoSummary.map { " · " + $0 } ?? ""
-        lines.append("画布 \(video.width) × \(video.height)\(rate)")
-        lines.append("已呈现 \(video.presented) · 过滤重复 \(video.unchanged) · 替换或跳过 \(video.dropped)")
+        var lines = [
+            "画布 \(video.width) × \(video.height)   ·   已呈现 \(video.presented)   ·   替换或跳过 \(video.dropped)"
+        ]
         if let source = controller.audioClient.source, let audio = controller.audioClient.stats() {
             lines.append("\(source.rawValue)   ·   缓冲 \(audio.available / 48) ms   ·   欠载 \(audio.underruns)   ·   重同步 \(audio.resyncs)")
         } else {
