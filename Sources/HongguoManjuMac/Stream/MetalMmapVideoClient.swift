@@ -42,9 +42,10 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     func start() async throws {
         stop()
 
-        // 1. Create and mmap shared memory framebuffer file in ~/Library/Caches
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        let path = caches.appendingPathComponent("hongguo_metal_fb_\(ProcessInfo.processInfo.processIdentifier).mmap").path
+        // 1. Create and mmap shared memory framebuffer inside macOS temporary directory (`NSTemporaryDirectory`),
+        //    which is explicitly on Android Emulator gRPC's allowed MMAP directory allowlist!
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).resolvingSymlinksInPath()
+        let path = tempDir.appendingPathComponent("hongguo_metal_fb_\(ProcessInfo.processInfo.processIdentifier).mmap").path
         unlink(path)
 
         let mfd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0o600)
@@ -253,6 +254,13 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                     drainGRPCMessages(&grpcBuffer, mmapPtr: ptr)
                 }
 
+            case 0x01: // HEADERS on stream 1 (check for immediate gRPC error trailers / END_STREAM)
+                if streamId == 1 && (flags & 0x01) != 0 {
+                    let msg = String(data: payload, encoding: .ascii) ?? "gRPC stream rejected"
+                    onLog?("[MetalMmap] gRPC 拒绝显存通道：\(msg.prefix(200))")
+                    break
+                }
+
             case 0x03, 0x07: // RST_STREAM or GOAWAY
                 if type == 0x07 || streamId == 1 {
                     onLog?("[MetalMmap] 收到流终止帧 type=\(type) stream=\(streamId)")
@@ -262,7 +270,9 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 break
             }
 
-            if type == 0x07 || (type == 0x03 && streamId == 1) || (type == 0x00 && streamId == 1 && (flags & 0x01) != 0) {
+            if type == 0x07
+                || (type == 0x03 && streamId == 1)
+                || ((type == 0x00 || type == 0x01) && streamId == 1 && (flags & 0x01) != 0) {
                 break
             }
         }
@@ -276,10 +286,11 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
     private func drainGRPCMessages(_ buffer: inout Data, mmapPtr: UnsafeMutableRawPointer) {
         while buffer.count >= 5 {
-            let msgLen = Int(readUInt32BE(buffer, offset: 1))
+            let base = buffer.startIndex
+            let msgLen = Int(readUInt32BE(buffer, offset: base + 1))
             if buffer.count < 5 + msgLen { break }
-            let msgBytes = buffer.subdata(in: 5..<(5 + msgLen))
-            buffer.removeSubrange(0..<(5 + msgLen))
+            let msgBytes = buffer.subdata(in: (base + 5)..<(base + 5 + msgLen))
+            buffer = Data(buffer.dropFirst(5 + msgLen))
 
             if let parsed = parseImageProto(msgBytes), parsed.width > 0, parsed.height > 0 {
                 let byteCount = parsed.width * parsed.height * 4
