@@ -3,7 +3,8 @@ import XCTest
 @testable import HongguoManjuMac
 
 final class MetalTests: XCTestCase {
-    private func render(_ renderer: MetalFrameRenderer, width: Int, height: Int) throws -> [UInt8] {
+    private func render(_ renderer: MetalFrameRenderer, width: Int, height: Int,
+                        viewport: CGSize? = nil) throws -> [UInt8] {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
         )
@@ -12,8 +13,10 @@ final class MetalTests: XCTestCase {
         let output = try XCTUnwrap(MTLCreateSystemDefaultDevice()?.makeTexture(descriptor: descriptor))
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         pass.colorAttachments[0].storeAction = .store
-        let command = try XCTUnwrap(renderer.render(to: pass))
+        let command = try XCTUnwrap(renderer.render(to: pass, viewport: viewport))
         command.waitUntilCompleted()
         XCTAssertEqual(command.status, .completed)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -76,6 +79,109 @@ final class MetalTests: XCTestCase {
             let bgra = try render(renderer, width: 20, height: 40)
             let maxDeviation = stride(from: 0, to: bgra.count, by: 4).map { abs(Int(bgra[$0]) - 128) }.max()
             XCTAssertLessThan(try XCTUnwrap(maxDeviation), 16)
+        }
+    }
+
+    private func withPanel(_ test: (MetalFrameRenderer, (UInt8) -> Void) throws -> Void) throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Requires Metal")
+        let renderer = MetalFrameRenderer()
+        // 18 pixels exercises padded Metal rows on Apple silicon.
+        let count = 18 * 36 * 4
+        let pixels = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+        defer { pixels.deallocate() }
+        renderer.attachMmap(pointer: pixels, length: count)
+        defer { renderer.detachMmap() }
+        var sequence: UInt32 = 0
+        try test(renderer) { value in
+            sequence += 1
+            memset(pixels, Int32(value), count)
+            for i in stride(from: 3, to: count, by: 4) { pixels[i] = 255 }
+            renderer.uploadFrame(.init(width: 18, height: 36, rotation: 0, sequence: sequence,
+                                       bytes: pixels, byteCount: count))
+        }
+    }
+
+    func testColdLaunchRecognizesEmptySurfacesButPreservesDimContent() throws {
+        try withPanel { renderer, upload in
+            XCTAssertTrue(renderer.isBlankLaunchSurface())
+            upload(0)
+            XCTAssertTrue(renderer.isBlankLaunchSurface())
+            upload(255)
+            XCTAssertTrue(renderer.isBlankLaunchSurface())
+            upload(8)
+            XCTAssertFalse(renderer.isBlankLaunchSurface())
+        }
+    }
+
+    func testRotationPreservesTheOldImageUntilTheFirstLiveFrame() throws {
+        try withPanel { renderer, upload in
+            upload(180)
+            let portrait = try render(renderer, width: 18, height: 36)
+            renderer.beginRotationTransition()
+            upload(0)
+            renderer.androidRotation = 1
+            upload(0)
+            XCTAssertEqual(try render(renderer, width: 18, height: 36), portrait)
+            XCTAssertEqual(renderer.activeDisplayGeometry(viewBounds: .zero).rotationMode, 0)
+            upload(7) // A dim scene is still content.
+            let landscape = try render(renderer, width: 36, height: 18)
+            XCTAssertEqual(renderer.activeDisplayGeometry(viewBounds: .zero).rotationMode, 1)
+            XCTAssertEqual(landscape.prefix(4), [7, 7, 7, 255])
+            XCTAssertEqual(landscape.suffix(4), [7, 7, 7, 255])
+            upload(0) // Unrelated cuts to black must still be displayed.
+            XCTAssertEqual(try render(renderer, width: 36, height: 18).prefix(4), [0, 0, 0, 255])
+        }
+    }
+
+    func testSystemBarsDoNotRevealAnOtherwiseClearedPlayerDuringRotation() throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Requires Metal")
+        let renderer = MetalFrameRenderer()
+        var rgba = [UInt8](repeating: 255, count: 40 * 80 * 4)
+        try rgba.withUnsafeMutableBytes { raw in
+            let ptr = try XCTUnwrap(raw.baseAddress)
+            renderer.attachMmap(pointer: ptr, length: raw.count)
+            defer { renderer.detachMmap() }
+            renderer.uploadFrame(.init(width: 40, height: 80, rotation: 0, sequence: 1,
+                                       bytes: ptr, byteCount: raw.count))
+            let portrait = try render(renderer, width: 40, height: 80)
+            renderer.beginRotationTransition()
+            renderer.androidRotation = 1
+            memset(ptr + 40 * 4 * 4, 0, 40 * 72 * 4)
+            renderer.uploadFrame(.init(width: 40, height: 80, rotation: 1, sequence: 2,
+                                       bytes: ptr, byteCount: raw.count))
+            XCTAssertEqual(try render(renderer, width: 40, height: 80), portrait)
+        }
+    }
+
+    func testTransitionExpiresWithoutAnotherFrame() throws {
+        try withPanel { renderer, upload in
+            upload(196)
+            _ = try render(renderer, width: 18, height: 36)
+            renderer.beginRotationTransition()
+            renderer.androidRotation = 1
+            upload(0)
+            Thread.sleep(forTimeInterval: 0.50)
+            let black = try render(renderer, width: 36, height: 18)
+            XCTAssertEqual(black.prefix(4), [0, 0, 0, 255])
+            XCTAssertEqual(renderer.activeDisplayGeometry(viewBounds: .zero).rotationMode, 1)
+        }
+    }
+
+    func testResizeProjectsContentToTheVisibleViewportDuringDrawableReuse() throws {
+        try withPanel { renderer, upload in
+            renderer.androidRotation = 1
+            upload(128)
+            // AppKit still owns a portrait drawable, but the window has become square.
+            let pixels = try render(renderer, width: 32, height: 64, viewport: CGSize(width: 96, height: 96))
+            let geometry = renderer.activeDisplayGeometry(viewBounds: CGRect(x: 0, y: 0, width: 96, height: 96))
+            XCTAssertEqual(geometry.drawRect, CGRect(x: 0, y: 24, width: 96, height: 48))
+            for y in 0..<64 {
+                XCTAssertEqual(pixels[(y * 32 + 16) * 4], (16..<48).contains(y) ? 128 : 0)
+            }
+            renderer.requestRedraw()
+            let final = try render(renderer, width: 96, height: 48)
+            XCTAssertEqual(final.prefix(4), [128, 128, 128, 255])
+            XCTAssertEqual(final.suffix(4), [128, 128, 128, 255])
         }
     }
 }

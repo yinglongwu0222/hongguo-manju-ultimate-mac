@@ -9,6 +9,10 @@ struct TheaterWindowView: View {
     @State private var showHoverBar = false
     @State private var isDropTargeted = false
     @State private var hideBarTask: Task<Void, Never>?
+    @State private var pointerInBar = false
+    @State private var lastPointerTime: TimeInterval = 0
+    @State private var splashIcon: NSImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let brandMint = Color(red: 0.05, green: 0.92, blue: 0.75)
 
@@ -32,12 +36,11 @@ struct TheaterWindowView: View {
                 onUserInteraction: { controller.scheduleInteractionStateCheck() }
             )
             .ignoresSafeArea()
-            .opacity(controller.state.isStreaming ? 1 : 0)
-            .animation(.easeOut(duration: 0.22), value: controller.state.isStreaming)
+            .allowsHitTesting(controller.state.isStreaming)
 
             if !controller.state.isStreaming {
                 cinemaSplashOverlay
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: reduceMotion ? 0 : 0.14))))
             }
 
             if controller.state.isStreaming {
@@ -45,9 +48,14 @@ struct TheaterWindowView: View {
                     HStack {
                         Spacer()
                         hoverControlBar
+                            .onHover { inside in
+                                pointerInBar = inside
+                                if inside { hideBarTask?.cancel(); hideBarTask = nil }
+                                else if showHoverBar { revealHoverBarTemporarily() }
+                            }
                             .opacity(showHoverBar ? 1 : 0)
                             .allowsHitTesting(showHoverBar)
-                            .animation(.easeInOut(duration: 0.18), value: showHoverBar)
+                            .animation(.easeOut(duration: reduceMotion ? 0 : 0.14), value: showHoverBar)
                         if controller.isLandscapeVideo {
                             Spacer()
                         }
@@ -68,7 +76,8 @@ struct TheaterWindowView: View {
                         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                         .padding(.bottom, 22)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
 
             if isDropTargeted {
@@ -80,7 +89,7 @@ struct TheaterWindowView: View {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 44))
                                 .foregroundStyle(brandMint)
-                            Text("松开鼠标，无损升级红果漫剧 APK（保留登录态）")
+                            Text("松开以更新红果漫剧")
                                 .font(.headline)
                                 .foregroundStyle(.white)
                         }
@@ -95,6 +104,9 @@ struct TheaterWindowView: View {
             controller.attachMainWindow(win, delegate: windowDelegate)
         })
         .onAppear {
+            if splashIcon == nil {
+                splashIcon = NSImage(contentsOf: RuntimeConfig.officialIconFile) ?? NSApp.applicationIconImage
+            }
             controller.startAutomaticallyIfNeeded()
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -103,6 +115,16 @@ struct TheaterWindowView: View {
         .sheet(isPresented: $controller.showSettings) {
             SettingsSheet(controller: controller)
         }
+        .onChange(of: controller.showSettings) { _, visible in
+            if visible { resetControls() }
+        }
+        .onChange(of: controller.isInStandby) { _, standby in
+            if standby { resetControls() }
+        }
+        .onChange(of: controller.isWindowFullScreen) { _, full in
+            if full { revealHoverBarTemporarily() } else { resetControls() }
+        }
+        .onDisappear { resetControls() }
         .preferredColorScheme(.dark)
     }
 
@@ -121,7 +143,7 @@ struct TheaterWindowView: View {
                 .blur(radius: 90)
 
             VStack(spacing: 20) {
-                if let iconImage = NSImage(contentsOf: RuntimeConfig.officialIconFile) {
+                if let iconImage = splashIcon {
                     Image(nsImage: iconImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -158,11 +180,11 @@ struct TheaterWindowView: View {
 
                 case .error(let msg):
                     VStack(spacing: 14) {
-                        Text(msg)
+                        ScrollView { Text(msg)
                             .font(.caption)
                             .foregroundStyle(.red.opacity(0.9))
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
+                            .padding(.horizontal, 28).textSelection(.enabled) }.frame(maxHeight: 128)
                         HStack(spacing: 10) {
                             Button("重试进入") { Task { await controller.launchTheater() } }
                                 .buttonStyle(.borderedProminent)
@@ -181,96 +203,100 @@ struct TheaterWindowView: View {
     }
 
     private var hoverControlBar: some View {
-        HStack(spacing: 6) {
-            barIconButton(icon: "arrow.uturn.backward", help: "智能返回 (Esc / 右键)") {
-                controller.handleSmartBack()
-            }
-            barIconButton(icon: "chevron.up", help: "上一集 (↑)") {
-                controller.previousEpisode()
-            }
-            barIconButton(icon: "chevron.down", help: "下一集 (↓)") {
-                controller.nextEpisode()
-            }
-            barIconButton(
-                icon: controller.config.alwaysOnTop ? "pin.fill" : "pin",
-                active: controller.config.alwaysOnTop,
-                help: "置顶小窗 (⌘T)"
-            ) {
-                controller.toggleAlwaysOnTop()
+        HStack(spacing: 2) {
+            barButton("arrow.uturn.backward", "返回", "Esc", action: controller.handleSmartBack)
+            barButton("chevron.up", "上一集", "↑", action: controller.previousEpisode)
+            barButton("chevron.down", "下一集", "↓", action: controller.nextEpisode)
+            separator
+            if controller.config.enableAudio {
+                barButton(controller.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                          controller.isMuted ? "取消静音" : "静音", "⇧⌘M",
+                          active: controller.isMuted, action: controller.toggleMute)
             }
             if controller.isLandscapeVideo {
                 Button(action: controller.selectHD) {
-                    Text("HD")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .frame(width: 28, height: 28)
-                        .background(.ultraThinMaterial, in: Circle())
+                    Text("HD").font(.system(size: 12, weight: .heavy, design: .rounded))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TheaterButtonStyle(active: false))
                 .accessibilityLabel("选择剧内 1080P")
                 .help("显示剧内控制栏后，点击或按 ⇧⌘1 选择 1080P")
+                barButton("aspectratio", "切换横屏画面比例", "⌘E",
+                          active: controller.config.landscapeDisplayMode != .fitFull,
+                          action: controller.toggleVideoFillMode)
             }
-            if controller.isWindowFullScreen {
-                barIconButton(
-                    icon: controller.config.landscapeDisplayMode == .fitFull ? "aspectratio" : "rectangle.expand.vertical",
-                    active: controller.config.landscapeDisplayMode != .fitFull,
-                    help: "切换全屏画面比例：完整 / 16:9 / 铺满 (⌘E)"
-                ) {
-                    controller.toggleVideoFillMode()
-                }
+            if !controller.isWindowFullScreen {
+                barButton(controller.config.alwaysOnTop ? "pin.fill" : "pin",
+                          controller.config.alwaysOnTop ? "取消置顶" : "窗口置顶", "⌘T",
+                          active: controller.config.alwaysOnTop, action: controller.toggleAlwaysOnTop)
             }
-            barIconButton(
-                icon: controller.isWindowFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                help: "macOS 原生全屏 (⌃⌘F)"
-            ) {
-                controller.toggleNativeFullScreen()
-            }
-            barIconButton(
-                icon: "slider.horizontal.3",
-                badge: controller.availableUpdateVersion != nil,
-                help: controller.availableUpdateVersion.map { "发现红果新版 v\($0) · 画质与设置" } ?? "画质、音量与账户设置"
-            ) {
+            separator
+            barButton("slider.horizontal.3", "设置", "⌘,", badge: controller.availableUpdateVersion != nil) {
                 controller.showSettings = true
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.45), in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-        .padding(.horizontal, 12)
-        .padding(.top, controller.isWindowFullScreen ? 14 : 8)
-    }
-
-    private func barIconButton(icon: String, active: Bool = false, badge: Bool = false, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(active ? brandMint : .white.opacity(0.9))
-                    .frame(width: 28, height: 28)
-                    .background(.ultraThinMaterial, in: Circle())
-                if badge {
-                    Circle()
-                        .fill(brandMint)
-                        .frame(width: 7, height: 7)
-                        .offset(x: -1, y: 1)
-                }
+            barButton(controller.isWindowFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      controller.isWindowFullScreen ? "退出全屏" : "进入全屏", "⌃⌘F",
+                      action: controller.toggleNativeFullScreen)
+            if controller.isWindowFullScreen {
+                barButton("xmark", "退出红果漫剧", "⌘Q") { NSApp.terminate(nil) }
             }
         }
-        .buttonStyle(.plain)
-        .help(help)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.73), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.19), lineWidth: 0.7))
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+        .padding(.horizontal, 10)
+        .padding(.top, controller.isWindowFullScreen ? 12 : 7)
+    }
+
+    private var separator: some View {
+        Rectangle().fill(.white.opacity(0.22)).frame(width: 1, height: 15).padding(.horizontal, 4)
+    }
+
+    private func barButton(_ icon: String, _ label: String, _ key: String, active: Bool = false,
+                           badge: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .overlay(alignment: .topTrailing) {
+                    if badge { Circle().fill(brandMint).frame(width: 6, height: 6).offset(x: 4, y: -3) }
+                }
+        }
+        .buttonStyle(TheaterButtonStyle(active: active))
+        .help("\(label)  \(key)")
+        .accessibilityLabel(label)
+    }
+
+    private func resetControls() {
+        hideBarTask?.cancel()
+        hideBarTask = nil
+        showHoverBar = false
+        pointerInBar = false
+        NSCursor.setHiddenUntilMouseMoves(false)
     }
 
     private func revealHoverBarTemporarily() {
-        if !showHoverBar { showHoverBar = true }
-        hideBarTask?.cancel()
-        hideBarTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if !Task.isCancelled {
-                showHoverBar = false
-                // Auto-hide Mac mouse cursor in Full Screen cinema mode (reappears immediately on mouse move)
-                if controller.isWindowFullScreen {
-                    NSCursor.setHiddenUntilMouseMoves(true)
-                }
+        guard controller.state.isStreaming, !controller.showSettings, !controller.isInStandby else { return }
+        // Mouse movements can arrive faster than the display refreshes. Keep a
+        // single timeout and don't rebuild the whole view for every movement.
+        let now = ProcessInfo.processInfo.systemUptime
+        if showHoverBar && now - lastPointerTime < 0.15 && hideBarTask != nil { return }
+        lastPointerTime = now
+        showHoverBar = true
+        guard hideBarTask == nil, !pointerInBar else { return }
+        hideBarTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let left = 2.0 - (ProcessInfo.processInfo.systemUptime - lastPointerTime)
+                if left <= 0 { break }
+                try? await Task.sleep(for: .seconds(left))
+            }
+            guard !Task.isCancelled else { return }
+            hideBarTask = nil
+            guard !pointerInBar else { return }
+            showHoverBar = false
+            if controller.isWindowFullScreen && controller.mainWindow?.isKeyWindow == true &&
+               !controller.showSettings && NSApp.isActive {
+                NSCursor.setHiddenUntilMouseMoves(true)
             }
         }
     }
@@ -287,6 +313,20 @@ struct TheaterWindowView: View {
             }
         }
         return true
+    }
+}
+
+private struct TheaterButtonStyle: ButtonStyle {
+    let active: Bool
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: 30, height: 30)
+            .foregroundStyle(active ? Color.mint : Color.white)
+            .background(.white.opacity(configuration.isPressed ? 0.28 : hover ? 0.15 : 0), in: Circle())
+            .contentShape(Circle())
+            .onHover { hover = $0 }
     }
 }
 

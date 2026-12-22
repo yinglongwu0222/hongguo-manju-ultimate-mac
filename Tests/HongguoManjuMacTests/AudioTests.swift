@@ -188,6 +188,26 @@ final class AudioTests: XCTestCase {
         XCTAssertTrue((3_500...4_100).contains(stats.available))
     }
 
+    func testLateFirstRotationAfterTwentyEightSecondsStillHasHeadroom() throws {
+        let ring = try XCTUnwrap(hg_create(1, 3_840, 2_304))
+        defer { hg_destroy(ring) }
+        write(ring, 6_272)
+        let packet = [Int16](repeating: 16_384, count: 512)
+        var l = [Float](repeating: 0, count: 256)
+        var r = l
+        for tick in 0..<(48_000 * 28 / 256) {
+            if tick > 0 { packet.withUnsafeBytes { hg_write(ring, $0.baseAddress, $0.count) } }
+            hg_render(ring, &l, &r, 256)
+        }
+        // The feed, first rotation and back-to-back re-entry can span 20–30 s.
+        for _ in 0..<20 {
+            hg_render(ring, &l, &r, 256)
+            XCTAssertEqual(l.last, 0.5)
+            XCTAssertEqual(r.last, 0.5)
+        }
+        XCTAssertEqual(hg_stats(ring).underruns, 0)
+    }
+
     func testLargeDevicePullWaitsForEnoughSamples() throws {
         let ring = try XCTUnwrap(hg_create(1, 2_304, 0))
         defer { hg_destroy(ring) }

@@ -26,6 +26,8 @@ final class HongguoController: ObservableObject {
     @Published var isWindowFullScreen: Bool = false
     @Published var showSettings = false
     @Published var installedVersion: String?
+    @Published private(set) var compilationStatus = "正在检查…"
+    @Published private(set) var isMuted = false
     @Published var latestOfficialRelease: OfficialAPKRelease?
     @Published var availableUpdateVersion: String?
     @Published var isCheckingUpdate: Bool = false
@@ -49,13 +51,20 @@ final class HongguoController: ObservableObject {
     private var interactionCheckTask: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var hasBootedOnce = false
-    private var isInStandby = false
-    private var wasFullScreenBeforeLandscape = false
+    @Published private(set) var isInStandby = false
+    private var suspendedPlayback = false
+    private var enteredForLandscape = false
+    private var transition = FullScreenTransition()
+    private var transitionRecovery: Task<Void, Never>?
+    private var windowObservers: [NSObjectProtocol] = []
+    private var repeatedLauncher = false
+    @Published private var isInstalling = false
     private var portraitFrame: NSRect?
     private var isCurrentlyOnRootHome = true
     private var mediaGeneration = 0
     private var isLaunching = false
     private var isTerminating = false
+    private var shutdown: EmulatorShutdown?
     private var polling = false
     private var qualityTask: Task<Void, Never>?
     private var audioTask: Task<Void, Never>?
@@ -69,7 +78,7 @@ final class HongguoController: ObservableObject {
     init() {
         self.config = RuntimeConfig.load()
         self.envStatus = cli.inspectEnvironment()
-        audioClient.setVolumeGain(config.volumeBoost)
+        audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
         metalRenderer.sharpenStrength = config.enableCasSharpening ? Float(config.casStrength) : 0
         wireMediaCallbacks()
         registerSystemWorkspaceObservers()
@@ -98,23 +107,64 @@ final class HongguoController: ObservableObject {
         updateWindowAspectLock()
         fitWindowToOrientation()
 
-        NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+        let center = NotificationCenter.default
+        windowObservers.forEach { center.removeObserver($0) }
+        windowObservers.removeAll()
+        windowObservers.append(center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.isWindowFullScreen = true
-                self?.updateWindowAspectLock()
-                self?.metalRenderer.requestRedraw()
+                guard let self, self.enteredForLandscape, !self.isLandscapeVideo else { return }
+                self.enteredForLandscape = false
+                self.setFullScreen(false)
             }
+        })
+        for (name, entering, complete) in [
+            (NSWindow.willEnterFullScreenNotification, true, false),
+            (NSWindow.willExitFullScreenNotification, false, false),
+            (NSWindow.didEnterFullScreenNotification, true, true),
+            (NSWindow.didExitFullScreenNotification, false, true)
+        ] {
+            windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if complete { self?.finishFullScreen(entering) }
+                    else { self?.trackFullScreen(entering) }
+                }
+            })
         }
-        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isWindowFullScreen = false
-                self.updateWindowAspectLock()
-                self.fitWindowToOrientation()
-                self.mainWindow?.level = self.config.alwaysOnTop ? .floating : .normal
-                self.metalRenderer.requestRedraw()
-            }
+    }
+
+    private func trackFullScreen(_ entering: Bool) {
+        transition.started(entering)
+        transitionRecovery?.cancel()
+        transitionRecovery = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, let win = self.mainWindow else { return }
+            self.finishFullScreen(win.styleMask.contains(.fullScreen))
         }
+    }
+
+    private func finishFullScreen(_ full: Bool) {
+        transitionRecovery?.cancel()
+        let next = transition.finished(full)
+        guard !isTerminating else { return }
+        isWindowFullScreen = full
+        updateWindowAspectLock()
+        if !full {
+            fitWindowToOrientation()
+            mainWindow?.level = config.alwaysOnTop ? .floating : .normal
+            NSCursor.setHiddenUntilMouseMoves(false)
+        }
+        metalRenderer.requestRedraw()
+        if let next {
+            Task { @MainActor [weak self] in self?.setFullScreen(next) }
+        }
+    }
+
+    private func setFullScreen(_ target: Bool) {
+        guard let win = mainWindow, !isInStandby, !isTerminating, win.attachedSheet == nil,
+              transition.request(target, current: win.styleMask.contains(.fullScreen)) else { return }
+        if target && win.level == .floating { win.level = .normal }
+        trackFullScreen(target)
+        win.toggleFullScreen(nil)
     }
 
     /// Locks portrait windowed mode to exact 18:9 aspect ratio so resizing never shows ugly sidebars; unlocks in full screen/landscape.
@@ -130,7 +180,7 @@ final class HongguoController: ObservableObject {
     /// Keep a landscape player usable after manually leaving native full screen.
     /// Restore the previous portrait window when returning to the feed.
     private func fitWindowToOrientation() {
-        guard let win = mainWindow, !isWindowFullScreen, !win.styleMask.contains(.fullScreen),
+        guard let win = mainWindow, transition.destination == nil, !isWindowFullScreen, !win.styleMask.contains(.fullScreen),
               let visible = win.screen?.visibleFrame else { return }
         let current = win.frame
         var target = current
@@ -160,9 +210,13 @@ final class HongguoController: ObservableObject {
     func launchTheater() async {
         guard !isLaunching, !isTerminating else { return }
         isLaunching = true
-        defer { isLaunching = false }
+        defer {
+            isLaunching = false
+            if isInStandby && !isTerminating && !suspendedPlayback { pauseGuestForStandby() }
+        }
         isInStandby = false
         stopMedia()
+        metalRenderer.prepareFrames(width: config.resolution.width, height: config.resolution.height)
         envStatus = cli.inspectEnvironment()
         state = .launching("正在唤醒红果漫剧...")
         appendLog("启动红果剧场 · Metal 渲染 · 48 kHz 立体声")
@@ -181,6 +235,7 @@ final class HongguoController: ObservableObject {
 
             let serial: String
             let existingAVD = await cli.activeEmulatorSerial()
+            guard !isTerminating else { return }
             if let existingAVD { await cli.resumeIfPaused(serial: existingAVD) }
             if let existing = existingAVD,
                let adb = cli.findADB(),
@@ -193,8 +248,10 @@ final class HongguoController: ObservableObject {
                 var bootedSerial: String?
                 var lastErr: Error?
                 for attempt in 1...2 {
-                    state = .launching(attempt == 1 ? "正在唤醒 M 芯片内核（1/3 · 加载系统）..." : "检测到残留锁，正在自动清理并重试启动...")
+                    guard !isTerminating else { return }
+                    state = .launching(attempt == 1 ? "正在启动播放环境…" : "检测到残留锁，正在自动清理并重试启动...")
                     await cli.ensureNoOrphanedEmulatorProcess()
+                    guard !isTerminating else { return }
 
                     do {
                         let proc = try cli.spawnHeadlessEmulator(config: config) { [weak self] out in
@@ -207,15 +264,16 @@ final class HongguoController: ObservableObject {
                             Task { @MainActor in
                                 guard let self, case .launching = self.state else { return }
                                 if adbOnline {
-                                    self.state = .launching("正在唤醒 M 芯片内核（2/3 · 初始化画面与音频 · \(elapsed)s）...")
+                                    self.state = .launching("正在准备播放器 · \(elapsed) 秒")
                                 } else {
-                                    self.state = .launching("正在唤醒 M 芯片内核（1/3 · 加载系统 · \(elapsed)s）...")
+                                    self.state = .launching("正在启动播放环境 · \(elapsed) 秒")
                                 }
                             }
                         }
                         bootedSerial = s
                         break
                     } catch {
+                        guard !isTerminating else { return }
                         lastErr = error
                         appendLog("第 \(attempt) 次启动未就绪：\(error.localizedDescription)")
                         await cli.ensureNoOrphanedEmulatorProcess()
@@ -227,37 +285,43 @@ final class HongguoController: ObservableObject {
                 serial = readySerial
                 appendLog("AOSP 14 内核就绪（\(config.cpuCores) 核）：\(serial)")
             }
+            guard !isTerminating else { return }
             activeSerial = serial
 
             // Preserve the installed APK and its user data across restarts.
-            var version = await cli.installedHongguoVersion(serial: serial)
-            if version == nil {
-                await cli.applyGuestPerformanceTweaks(serial: serial)
+            async let initialPackage = cli.installedGuestPackage(serial: serial)
+            await cli.applyGuestPerformanceTweaks(serial: serial)
+            var package = try await initialPackage
+            guard !isTerminating else { return }
+            if package == nil {
                 var apkURL = RuntimeConfig.latestAPKFile
-                if !FileManager.default.fileExists(atPath: apkURL.path) {
+                let stage = !FileManager.default.fileExists(atPath: apkURL.path)
+                if stage {
                     state = .downloadingAPK(0, "正在从官网拉取红果漫剧官方原版...")
                     let release = try await updater.checkLatestOfficialRelease()
                     latestOfficialRelease = release
-                    apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, rec, tot in
+                    apkURL = try await updater.stagedDownload(from: release) { [weak self] fraction, rec, tot in
                         Task { @MainActor in
                             self?.state = .downloadingAPK(fraction, String(format: "正在下载官网原版：%.1f / %.1f MB", Double(rec) / 1_048_576, Double(tot) / 1_048_576))
                         }
                     }
                 }
-                state = .launching("正在安装并 ARM64 全量原生编译...")
+                defer { if stage { try? FileManager.default.removeItem(at: apkURL) } }
+                state = .launching("正在安装红果漫剧…")
                 try await cli.installAPK(serial: serial, apkURL: apkURL)
-                await cli.optimizeHongguoAOT(serial: serial, fullSpeed: true)
-                version = await cli.installedHongguoVersion(serial: serial)
+                state = .launching("正在优化首次播放，可能需要几分钟…")
+                await cli.optimizeHongguoAOT(serial: serial)
+                package = try await cli.installedGuestPackage(serial: serial)
+                if package != nil && stage { try? APKUpdater.promote(apkURL) }
             }
-            installedVersion = version
-
+            guard let package else { throw POSIXError(.ENOENT) }
+            installedVersion = package.version
+            compilationStatus = package.summary
+            appendLog("红果 v\(package.version) · \(package.summary)")
             guard !isInStandby, !isTerminating else { return }
-            state = .launching("正在进入红果漫剧（3/3）...")
+            state = .launching("正在打开红果漫剧…")
             let id = mediaGeneration
-            async let tweaks: Void = cli.applyGuestPerformanceTweaks(serial: serial)
-            async let launch: Void = cli.launchHongguoApp(serial: serial)
-            try await connectMedia(serial: serial, id: id)
-            _ = await (tweaks, launch)
+            try await connectMedia(serial: serial, id: id, launchPlayer: true)
             guard isActive(id) else { return }
             scheduleSilentUpdateCheck()
         } catch is CancellationError {
@@ -265,7 +329,7 @@ final class HongguoController: ObservableObject {
                 await reconnectMedia()
             }
         } catch {
-            if !isInStandby { reportMediaError(error) }
+            if !isInStandby, !isTerminating { reportMediaError(error) }
         }
     }
 
@@ -302,8 +366,9 @@ final class HongguoController: ObservableObject {
         appendLog("连接失败：\(error.localizedDescription)")
     }
 
-    private func connectMedia(serial: String, id: Int) async throws {
+    private func connectMedia(serial: String, id: Int, launchPlayer: Bool = false) async throws {
         guard isActive(id) else { throw CancellationError() }
+        async let ready = launchPlayer ? cli.launchHongguoApp(serial: serial) : true
         startAudio(serial: serial)
         do {
             try await videoClient.start()
@@ -315,8 +380,44 @@ final class HongguoController: ObservableObject {
             try await videoClient.start()
         }
         guard isActive(id) else { throw CancellationError() }
-        state = .streaming
+        // Warm the actual drawable below the launch overlay. An early gRPC
+        // reply may be Android's launcher, or a cleared, not yet presented surface.
         metalRenderer.setDisplayLinkPaused(false)
+        guard await ready else {
+            throw NSError(domain: "HongguoManju", code: 7010, userInfo: [
+                NSLocalizedDescriptionKey: "红果漫剧没有成功打开，请重试。"
+            ])
+        }
+        guard isActive(id) else { throw CancellationError() }
+        // Avoid exposing Android's blank starting window. No fixed wait on
+        // live frames or reconnects. A mostly white login page must remain usable.
+        if launchPlayer {
+            state = .launching("正在准备首个画面…")
+            let deadline = ContinuousClock.now + .seconds(8)
+            // The first valid Metal frame can still be the Android launcher.
+            // Stop querying as soon as the real window gains focus.
+            while ContinuousClock.now < deadline {
+                let display = await cli.displayHandoff(serial: serial)
+                guard isActive(id) else { throw CancellationError() }
+                guard display?.starting == true else { break }
+                try await Task.sleep(for: .milliseconds(320))
+                guard isActive(id) else { throw CancellationError() }
+            }
+            let blankDeadline = min(deadline, ContinuousClock.now + .milliseconds(900))
+            while ContinuousClock.now < blankDeadline && metalRenderer.isBlankLaunchSurface() {
+                try await Task.sleep(for: .milliseconds(60))
+                guard isActive(id) else { throw CancellationError() }
+            }
+        }
+        let start = metalRenderer.stats().presented
+        metalRenderer.requestRedraw()
+        for _ in 0..<18 {
+            if metalRenderer.stats().presented > start || mainWindow?.occlusionState.contains(.visible) != true { break }
+            try await Task.sleep(for: .milliseconds(16))
+            guard isActive(id) else { throw CancellationError() }
+        }
+        repeatedLauncher = false
+        state = .streaming
         startSleepAssertion()
         startDisplayAndKioskWatchdog()
         updateNowPlayingInfo()
@@ -327,7 +428,7 @@ final class HongguoController: ObservableObject {
     private func startAudio(serial: String, preferDirect: Bool = true, delay: Int = 0) {
         stopAudio()
         let id = mediaGeneration
-        audioClient.setVolumeGain(config.volumeBoost)
+        audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
         audioTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard let self, self.isActive(id) else { return }
@@ -370,35 +471,58 @@ final class HongguoController: ObservableObject {
     }
 
     func enterStandby() {
-        guard !isInStandby else { return }
+        guard !isInStandby, !isTerminating else { return }
         isInStandby = true
-        let canPause = state.isStreaming
+        suspendedPlayback = state.isStreaming
+        // Hiding the entire app also leaves its native full-screen Space.
+        // Ordering out just the window can strand the user in an empty Space.
+        NSCursor.setHiddenUntilMouseMoves(false)
+        NSApp.hide(nil)
+        if suspendedPlayback { state = .launching("正在恢复播放…") }
         stopMedia()
-        if canPause, let serial = activeSerial, let adb = cli.findADB() {
-            // Media key 127 is ignored by some episodes. Freeze the dedicated
-            // VM instead, so a hidden window cannot keep playing or decoding.
-            let previous = standbyTask
-            standbyTask = Task { [weak self] in
-                await previous?.value
-                guard let self, self.isInStandby, !self.isTerminating,
-                      await self.cli.activeEmulatorSerial() == serial else { return }
-                _ = try? await self.cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 3)
-                guard self.isInStandby, !self.isTerminating else { return }
-                _ = try? await self.cli.run(executable: adb, arguments: ["-s", serial, "emu", "avd", "stop"], timeoutSeconds: 3)
-            }
-        }
-        mainWindow?.orderOut(nil)
+        if suspendedPlayback || !isLaunching { pauseGuestForStandby() }
         appendLog("待机中，音视频与防休眠已停止")
     }
 
+    private func pauseGuestForStandby() {
+        guard let serial = activeSerial, let adb = cli.findADB() else { return }
+        // Some episodes ignore media keys. Freeze only the dedicated guest.
+        let previous = standbyTask
+        standbyTask = Task { [weak self] in
+            await previous?.value
+            guard let self, self.isInStandby, !self.isTerminating,
+                  await self.cli.activeEmulatorSerial() == serial,
+                  self.isInStandby, !Task.isCancelled else { return }
+            _ = try? await self.cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 3)
+            guard self.isInStandby, !self.isTerminating,
+                  await self.cli.activeEmulatorSerial() == serial,
+                  !Task.isCancelled, self.isInStandby else { return }
+            _ = try? await self.cli.run(executable: adb, arguments: ["-s", serial, "emu", "avd", "stop"], timeoutSeconds: 3)
+        }
+    }
+
     func wakeFromStandby() {
-        NSApp.activate(ignoringOtherApps: true)
+        guard !isTerminating else { return }
+        resumeStandbyIfNeeded()
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        NSApp.activate()
         mainWindow?.makeKeyAndOrderFront(nil)
-        guard isInStandby else { return }
+    }
+
+    func resumeStandbyIfNeeded() {
+        guard isInStandby, !isTerminating else { return }
         isInStandby = false
         // A boot still in progress will enter connectMedia itself.
-        if isLaunching && !state.isStreaming { return }
-        Task { await reconnectMedia() }
+        if suspendedPlayback {
+            Task { await reconnectMedia() }
+        } else if !isLaunching {
+            // A hidden launch might have stopped before starting the player.
+            Task { [weak self] in
+                guard let self else { return }
+                await self.standbyTask?.value
+                if !self.isInStandby && !self.isTerminating { await self.launchTheater() }
+            }
+        }
     }
 
     func reconnectMedia() async {
@@ -446,65 +570,43 @@ final class HongguoController: ObservableObject {
     func calibrateMaxVolume() async {
         guard let serial = activeSerial else { return }
         let verified = await cli.ensureMaxGuestMediaVolume(serial: serial)
-        audioClient.setVolumeGain(config.volumeBoost)
+        audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
         showToast(verified ? "已校准 Android 媒体音量" : "未能确认 Android 媒体音量，请稍后重试")
     }
 
-    func synchronousShutdownForTermination() {
-        guard !isTerminating else { return }
+    @discardableResult
+    func beginShutdownForTermination() -> EmulatorShutdown? {
+        guard !isTerminating else { return shutdown }
         isTerminating = true
+        isInStandby = true
+        standbyTask?.cancel()
+        toastTask?.cancel()
+        NSCursor.setHiddenUntilMouseMoves(false)
+        if !NSApp.isHidden { NSApp.hide(nil) }
         stopMedia()
-        var graceful = false
-        if let adb = cli.findADB(), let serial = activeSerial {
-            // Validate ownership again in case another emulator reused the serial.
-            func run(_ args: [String], timeout: TimeInterval) -> String? {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: adb)
-                p.arguments = ["-s", serial] + args
-                p.environment = cli.buildEnvironment()
-                let output = Pipe()
-                p.standardOutput = output
-                p.standardError = FileHandle.nullDevice
-                let finished = DispatchSemaphore(value: 0)
-                p.terminationHandler = { _ in finished.signal() }
-                do { try p.run() } catch { return nil }
-                guard finished.wait(timeout: .now() + timeout) == .success else {
-                    if p.isRunning { p.terminate() }
-                    return nil
-                }
-                guard p.terminationStatus == 0 else { return nil }
-                return String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-            }
-            if let name = run(["emu", "avd", "name"], timeout: 1.5), AndroidCLIAdapter.isDedicatedAVD(name) {
-                if run(["emu", "avd", "status"], timeout: 1)?.contains("stopped") == true {
-                    _ = run(["emu", "avd", "start"], timeout: 2)
-                }
-                _ = run(["shell", "sync"], timeout: 4)
-                graceful = run(["emu", "kill"], timeout: 2) != nil
-            }
-        }
-        if !graceful, let process = emulatorProcess, process.isRunning { process.terminate() }
-        if emulatorProcess != nil || activeSerial != nil {
-            cli.synchronousKillAllForAVD(waitGracefullyFirst: graceful)
-        }
+        guard emulatorProcess != nil || activeSerial != nil else { return nil }
+        let job = EmulatorShutdown(cli: cli, serial: activeSerial, process: emulatorProcess)
+        shutdown = job
+        return job
     }
 
     // MARK: - Back navigation and native full screen
 
     func handleSmartBack() {
-        if isWindowFullScreen && !isLandscapeVideo {
+        if (transition.pending ?? isWindowFullScreen) && !isLandscapeVideo {
             toggleNativeFullScreen()
             return
         }
 
         if isLandscapeVideo {
+            metalRenderer.beginRotationTransition()
             videoClient.sendHardwareKey(evdevCode: 158)
             scheduleInteractionStateCheck()
             return
         }
 
         if isCurrentlyOnRootHome {
-            showToast("已在红果漫剧首页（按 ⌘Q 退出软件）")
+            showToast("已在首页 · 按 ⌘Q 退出")
             return
         }
 
@@ -513,11 +615,9 @@ final class HongguoController: ObservableObject {
     }
 
     func toggleNativeFullScreen() {
-        guard let win = mainWindow else { return }
-        if win.level == .floating && !win.styleMask.contains(.fullScreen) {
-            win.level = .normal
-        }
-        win.toggleFullScreen(nil)
+        let target = !(transition.pending ?? isWindowFullScreen)
+        if isLandscapeVideo { enteredForLandscape = false }
+        setFullScreen(target)
     }
 
     func toggleAlwaysOnTop() {
@@ -634,9 +734,17 @@ final class HongguoController: ObservableObject {
         }
     }
 
+    func toggleMute() {
+        guard config.enableAudio else { return }
+        isMuted.toggle()
+        audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
+        showToast(isMuted ? "已静音" : "已恢复声音")
+    }
+
     func saveConfig() {
+        if !config.enableAudio { isMuted = false }
         config.save()
-        audioClient.setVolumeGain(config.volumeBoost)
+        audioClient.setVolumeGain(isMuted ? 0 : config.volumeBoost)
         metalRenderer.sharpenStrength = config.enableCasSharpening ? Float(config.casStrength) : 0
         if state.isStreaming, !isInStandby, let serial = activeSerial,
            config.enableAudio != (audioClient.source != nil) {
@@ -649,18 +757,33 @@ final class HongguoController: ObservableObject {
 
     // MARK: - Display rotation and foreground monitoring
 
-    /// Called right after mouse click or Back key so Full Screen rotation & Kiosk Guard respond in ~220ms
-    /// without spamming `dumpsys window` 4x every second during passive video playback!
+    /// The two early probes only read rotation. Detailed window counts are
+    /// needed for Back and dialogs, but can wait until the activity settles.
     func scheduleInteractionStateCheck() {
         qualityTask?.cancel()
         interactionCheckTask?.cancel()
+        let initial = androidRotation
         interactionCheckTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled, let self else { return }
-            await self.pollDisplayAndKioskState()
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            guard !Task.isCancelled else { return }
-            await self.pollDisplayAndKioskState()
+            for delay in [80, 160, 360, 650] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled, let self, self.state.isStreaming else { return }
+                if delay <= 160 {
+                    guard !self.polling, !self.isInstalling, let serial = self.activeSerial else { continue }
+                    let id = self.mediaGeneration
+                    let display = await self.cli.displayHandoff(serial: serial)
+                    guard self.isActive(id) else { return }
+                    if let rotation = display?.rotation, rotation != self.androidRotation {
+                        self.applyRotation(rotation)
+                        try? await Task.sleep(for: .milliseconds(360))
+                        guard self.isActive(id) else { return }
+                        await self.pollDisplayAndKioskState()
+                        return
+                    }
+                } else {
+                    await self.pollDisplayAndKioskState()
+                }
+                if self.androidRotation != initial { return }
+            }
         }
     }
 
@@ -670,56 +793,53 @@ final class HongguoController: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollDisplayAndKioskState()
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
 
     private func pollDisplayAndKioskState() async {
-        guard !polling, let serial = activeSerial, state.isStreaming, !isInStandby else { return }
+        guard !polling, !isInstalling, let serial = activeSerial, state.isStreaming, !isInStandby else { return }
         polling = true
         defer { polling = false }
         let id = mediaGeneration
         guard let info = await cli.queryDisplayAndFocusState(serial: serial), isActive(id) else { return }
-
-        isCurrentlyOnRootHome = info.isRootHomeFeed
-
-        if !info.isHongguoForeground && !isLaunching {
-            appendLog("检测到意外切出红果，自动拉回前台")
-            await cli.launchHongguoApp(serial: serial)
-            guard isActive(id) else { return }
+        if let rotation = info.rotation, rotation != androidRotation {
+            applyRotation(rotation)
         }
+        guard let focus = info.focus else { return }
+        isCurrentlyOnRootHome = focus.isRootHomeFeed
+        let launcher = !focus.isHongguoForeground && !isLaunching
+        if launcher && repeatedLauncher {
+            repeatedLauncher = false
+            appendLog("正在返回红果漫剧")
+            await cli.launchHongguoApp(serial: serial)
+        } else {
+            repeatedLauncher = launcher
+        }
+    }
 
-        if info.rotation != androidRotation {
-            androidRotation = info.rotation
-            let nowLandscape = (info.rotation == 1 || info.rotation == 3)
-            let wasLandscape = isLandscapeVideo
-            isLandscapeVideo = nowLandscape
-            updateWindowAspectLock()
+    private func applyRotation(_ rotation: Int) {
+        let wasLandscape = isLandscapeVideo
+        let landscape = rotation == 1 || rotation == 3
+        metalRenderer.beginRotationTransition()
+        metalRenderer.androidRotation = rotation
+        androidRotation = rotation
+        isLandscapeVideo = landscape
+        updateWindowAspectLock()
+        guard wasLandscape != landscape else { return }
 
-            if !config.autoFullScreenOnLandscape || !nowLandscape {
-                Task { @MainActor [weak self] in self?.fitWindowToOrientation() }
-            }
-            if config.autoFullScreenOnLandscape, let win = mainWindow {
-                if !wasLandscape && nowLandscape {
-                    wasFullScreenBeforeLandscape = win.styleMask.contains(.fullScreen)
-                    if !wasFullScreenBeforeLandscape {
-                        if win.level == .floating { win.level = .normal }
-                        win.toggleFullScreen(nil)
-                    }
-                } else if wasLandscape && !nowLandscape {
-                    if !wasFullScreenBeforeLandscape && win.styleMask.contains(.fullScreen) {
-                        win.toggleFullScreen(nil)
-                        if config.alwaysOnTop {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                                if let self, self.config.alwaysOnTop, let w = self.mainWindow, !w.styleMask.contains(.fullScreen) {
-                                    w.level = .floating
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if landscape {
+            enteredForLandscape = config.autoFullScreenOnLandscape &&
+                !(transition.pending ?? isWindowFullScreen) && mainWindow?.attachedSheet == nil
+            if enteredForLandscape { setFullScreen(true) }
+            else { fitWindowToOrientation() }
+        } else {
+            // AppKit can't exit full screen while a settings sheet is attached.
+            if enteredForLandscape && mainWindow?.attachedSheet != nil { return }
+            if enteredForLandscape { setFullScreen(false) }
+            enteredForLandscape = false
+            Task { @MainActor [weak self] in self?.fitWindowToOrientation() }
         }
     }
 
@@ -777,7 +897,7 @@ final class HongguoController: ObservableObject {
         }
         let powerOffObs = ws.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.synchronousShutdownForTermination()
+                self?.beginShutdownForTermination()
             }
         }
         let wakeObs = ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -792,80 +912,128 @@ final class HongguoController: ObservableObject {
 
     // MARK: - Official APK Update & User Account Backup
 
+    var canUpdate: Bool {
+        state.isStreaming && activeSerial != nil && !isCheckingUpdate && !isInstalling
+            && !isLaunching && !isInStandby && !isTerminating && !sleeping
+    }
+
     private func scheduleSilentUpdateCheck() {
+        guard !isCheckingUpdate else { return }
         updateTask?.cancel()
+        let id = mediaGeneration
         updateTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard !Task.isCancelled, let self else { return }
-            if let release = try? await self.updater.checkLatestOfficialRelease(), !Task.isCancelled,
-               let latest = release.parsedVersion,
-               let cur = self.installedVersion,
-               latest.compare(cur, options: .numeric) == .orderedDescending {
-                self.latestOfficialRelease = release
-                self.availableUpdateVersion = latest
-                self.appendLog("检测到红果漫剧官网新版：v\(latest)（当前 v\(cur)）")
-            }
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, self.isActive(id), self.canUpdate,
+                  let release = try? await self.updater.checkLatestOfficialRelease(),
+                  self.isActive(id), self.canUpdate, let latest = release.parsedVersion,
+                  let cur = self.installedVersion,
+                  latest.compare(cur, options: .numeric) == .orderedDescending else { return }
+            self.latestOfficialRelease = release
+            self.availableUpdateVersion = latest
+            self.appendLog("检测到红果漫剧官网新版：v\(latest)（当前 v\(cur)）")
         }
     }
 
-    func checkAndUpdateFromOfficialSite() async {
-        isCheckingUpdate = true
-        showToast("正在检查红果漫剧官网最新版本...")
-        defer { isCheckingUpdate = false }
-        do {
-            let release = try await updater.checkLatestOfficialRelease()
-            latestOfficialRelease = release
-            let latest = release.parsedVersion ?? release.filename
-            if let cur = installedVersion, let version = release.parsedVersion,
-               version.compare(cur, options: .numeric) != .orderedDescending {
-                availableUpdateVersion = nil
-                showToast("当前已是官网最新版（v\(cur)）")
-                return
-            }
-            showToast("发现官网新版 v\(latest)，正在下载...")
-            let apkURL = try await updater.downloadAPK(from: release) { [weak self] fraction, _, _ in
-                if Int(fraction * 100) % 25 == 0 {
-                    Task { @MainActor in self?.showToast(String(format: "下载官网新版 v%@（%.0f%%）...", latest, fraction * 100)) }
-                }
-            }
-            await installAPKOverlay(apkURL)
-        } catch {
-            showToast("检查官网更新失败：\(error.localizedDescription)")
-        }
-    }
+    func checkAndUpdateFromOfficialSite() async { await runAPKUpdate(local: nil) }
+    func importAndInstallLocalAPK(_ url: URL) async { await runAPKUpdate(local: url) }
 
-    func importAndInstallLocalAPK(_ url: URL) async {
-        guard url.pathExtension.lowercased() == "apk" else {
-            showToast("请拖入有效的 .apk 安装包")
+    /// Take the same main-actor gate for shortcuts, menu commands, file drops and imports.
+    private func runAPKUpdate(local: URL?) async {
+        guard canUpdate, let serial = activeSerial else {
+            if !isInStandby && !isTerminating {
+                showToast(isCheckingUpdate ? "正在处理另一个安装包" : "请等播放器就绪后再更新")
+            }
             return
         }
-        do {
-            let fm = FileManager.default
-            try fm.createDirectory(at: RuntimeConfig.apkCacheDirectory, withIntermediateDirectories: true)
-            let dest = RuntimeConfig.latestAPKFile
-            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-            try fm.copyItem(at: url, to: dest)
-            await installAPKOverlay(dest)
-        } catch {
-            showToast("导入失败：\(error.localizedDescription)")
+        let id = mediaGeneration
+        isCheckingUpdate = true
+        updateTask?.cancel()
+        let task = Task {
+            await self.performAPKUpdate(local: local, serial: serial, id: id)
         }
+        updateTask = task
+        await task.value
+        isCheckingUpdate = false
+        updateTask = nil
     }
 
-    private func installAPKOverlay(_ apkURL: URL) async {
-        guard let serial = activeSerial else { return }
-        showToast("正在无损覆盖安装并全量 ARM64 编译（保留登录态）...")
+    private func performAPKUpdate(local: URL?, serial: String, id: Int) async {
+        let previous = installedVersion
+        var installed = false
+        defer { isInstalling = false }
         do {
-            try await cli.installAPK(serial: serial, apkURL: apkURL)
-            await cli.optimizeHongguoAOT(serial: serial, fullSpeed: true)
-            installedVersion = await cli.installedHongguoVersion(serial: serial)
-            availableUpdateVersion = nil
-            await cli.launchHongguoApp(serial: serial)
+            let staged: URL
+            var expected: String?
+            if let local {
+                showToast("正在检查安装包…")
+                staged = try await updater.stagedImport(local)
+            } else {
+                showToast("正在检查红果漫剧官网版本…")
+                let release = try await updater.checkLatestOfficialRelease()
+                guard isActive(id), activeSerial == serial else { return }
+                latestOfficialRelease = release
+                expected = release.parsedVersion
+                if let previous, let expected, expected.compare(previous, options: .numeric) != .orderedDescending {
+                    availableUpdateVersion = nil
+                    showToast("当前已是官网最新版（v\(previous)）")
+                    return
+                }
+                showToast("正在下载红果漫剧…")
+                staged = try await updater.stagedDownload(from: release) { [weak self] fraction, _, _ in
+                    let percent = Int(fraction * 100)
+                    guard [25, 50, 75].contains(percent) else { return }
+                    Task { @MainActor in
+                        guard let self, self.isActive(id), self.isCheckingUpdate, !self.isInstalling else { return }
+                        self.showToast("正在下载红果漫剧 · \(percent)%")
+                    }
+                }
+            }
+            defer { try? FileManager.default.removeItem(at: staged) }
+            guard isActive(id), activeSerial == serial else { return }
+            guard await cli.activeEmulatorSerial() == serial else { throw POSIXError(.ENOTCONN) }
+            guard isActive(id), activeSerial == serial else { return }
+            isInstalling = true
+            showToast("正在安装红果更新…")
+            try await cli.installAPK(serial: serial, apkURL: staged)
+            installed = true
+            guard isActive(id), activeSerial == serial else { return }
+            state = .launching("正在为新版本优化播放，可能需要几分钟…")
+            compilationStatus = "正在预编译…"
+            await cli.optimizeHongguoAOT(serial: serial)
+            guard isActive(id), activeSerial == serial else { return }
+            let package = try await cli.installedGuestPackage(serial: serial)
+            guard isActive(id), activeSerial == serial else { return }
+            let version = try APKUpdater.verifiedVersion(package?.version, previous: previous, expected: expected)
+            installedVersion = version
+            compilationStatus = package?.summary ?? "系统管理"
+            if let latest = availableUpdateVersion, latest.compare(version, options: .numeric) != .orderedDescending {
+                availableUpdateVersion = nil
+            }
+            do { try APKUpdater.promote(staged) }
+            catch { appendLog("已安装 v\(version)，但未能更新本地安装包缓存。") }
+
+            state = .launching("正在重新打开红果漫剧…")
+            let launched = await cli.launchHongguoApp(serial: serial)
+            guard isActive(id), activeSerial == serial else { return }
+            guard launched else {
+                reportMediaError(NSError(domain: "APKUpdater", code: 3004, userInfo: [
+                    NSLocalizedDescriptionKey: "已安装 v\(version)，但红果漫剧未能打开。请重试。"
+                ]))
+                return
+            }
+            state = .streaming
+            showToast(previous == version ? "已重新安装红果漫剧 v\(version)" : "已安装红果漫剧 v\(version)")
             if let adb = cli.findADB() {
                 _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
             }
-            showToast("红果漫剧已升级至 v\(installedVersion ?? "最新版")")
         } catch {
-            showToast("升级失败：\(error.localizedDescription)")
+            guard isActive(id), activeSerial == serial else { return }
+            if installed {
+                compilationStatus = "待确认"
+                reportMediaError(error)
+            } else {
+                showToast("更新失败：\(error.localizedDescription)")
+            }
         }
     }
 

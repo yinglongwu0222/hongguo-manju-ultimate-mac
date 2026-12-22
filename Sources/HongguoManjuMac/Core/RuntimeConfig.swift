@@ -67,16 +67,16 @@ struct RuntimeConfig: Codable, Equatable {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .fitFull: return "完整显示（推荐 · 选集 4 列与弹幕零裁切）"
-            case .crop169: return "16:9 影院放大（裁除左右边距）"
-            case .fillScreen: return "铺满 16:10 整屏（零上下黑边）"
+            case .fitFull: return "完整显示"
+            case .crop169: return "16:9 影院"
+            case .fillScreen: return "铺满屏幕"
             }
         }
         var shortToast: String {
             switch self {
-            case .fitFull: return "全屏：完整显示（选集与弹幕零裁切）"
-            case .crop169: return "全屏：16:9 影院放大"
-            case .fillScreen: return "全屏：铺满整屏（零黑边）"
+            case .fitFull: return "完整显示"
+            case .crop169: return "16:9 影院"
+            case .fillScreen: return "铺满屏幕"
             }
         }
         var next: LandscapeDisplayMode {
@@ -105,7 +105,10 @@ struct RuntimeConfig: Codable, Equatable {
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
     var landscapeDisplayMode: LandscapeDisplayMode = .fitFull
-    var keepAliveInDockOnClose: Bool = true
+    var keepAliveInDockOnClose: Bool = false
+    // Earlier versions stored "true" unconditionally, even when the user
+    // never chose standby. Require a deliberate opt-in under the new behavior.
+    var closeBehaviorVersion: Int = 1
 
     init() {}
 
@@ -127,7 +130,9 @@ struct RuntimeConfig: Codable, Equatable {
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
         autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true
         landscapeDisplayMode = try c.decodeIfPresent(LandscapeDisplayMode.self, forKey: .landscapeDisplayMode) ?? .fitFull
-        keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? true
+        if (try c.decodeIfPresent(Int.self, forKey: .closeBehaviorVersion) ?? 0) >= 1 {
+            keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? false
+        }
     }
 
     static var appSupportDirectory: URL {

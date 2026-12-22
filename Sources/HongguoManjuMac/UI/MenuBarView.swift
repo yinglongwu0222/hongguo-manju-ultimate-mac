@@ -4,39 +4,39 @@ struct MenuBarView: View {
     @ObservedObject var controller: HongguoController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("红果漫剧 macOS 专版")
-                .font(.headline)
-            if let ver = controller.installedVersion {
-                Text("红果 v\(ver)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        Button(controller.isInStandby ? "恢复播放" : "显示红果漫剧") {
+            controller.wakeFromStandby()
+        }
+        if !controller.isInStandby {
+            Button("暂停并待机") { controller.enterStandby() }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
             Divider()
-            Button("显示红果窗口") {
-                controller.wakeFromStandby()
-            }
-            Button("老板键：静音秒藏 (⌥⌘H)") {
-                controller.enterStandby()
-            }
-            Button(controller.isWindowFullScreen ? "退出 macOS 全屏" : "进入 macOS 原生全屏") {
+            Button(controller.isMuted ? "取消静音" : "静音") { controller.toggleMute() }
+                .disabled(!controller.config.enableAudio)
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+            Button(controller.isWindowFullScreen ? "退出全屏" : "进入全屏") {
                 controller.toggleNativeFullScreen()
             }
-            Button(controller.config.alwaysOnTop ? "取消置顶小窗" : "开启置顶小窗") {
+            Button(controller.config.alwaysOnTop ? "取消置顶" : "窗口置顶") {
                 controller.toggleAlwaysOnTop()
             }
+            .disabled(controller.isWindowFullScreen)
             Divider()
-            Button(controller.availableUpdateVersion.map { "发现官网新版 v\($0) · 点击升级" } ?? "从官网检查红果新版") {
-                Task { await controller.checkAndUpdateFromOfficialSite() }
-            }
             Button("重新连接画面与声音") {
                 Task { await controller.reconnectMedia() }
             }
-            Divider()
-            Button("退出红果漫剧") {
-                NSApp.terminate(nil)
+            .disabled(!controller.state.isStreaming)
+            Button(controller.availableUpdateVersion.map { "更新红果至 v\($0)" } ?? "检查红果更新…") {
+                Task { await controller.checkAndUpdateFromOfficialSite() }
             }
+            .disabled(!controller.canUpdate)
         }
-        .padding(8)
+        Button("设置…") {
+            controller.wakeFromStandby()
+            controller.showSettings = true
+        }
+        Divider()
+        Button("退出红果漫剧") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
     }
 }

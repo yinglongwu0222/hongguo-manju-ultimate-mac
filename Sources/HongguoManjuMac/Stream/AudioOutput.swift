@@ -50,7 +50,7 @@ final class AudioOutput {
     }
 
     func setVolumeGain(_ multiplier: Double) {
-        gain = Float(min(1.8, max(0.5, multiplier))) * 0.54
+        gain = multiplier == 0 ? 0 : Float(min(1.8, max(0.5, multiplier))) * 0.54
         input.lock.withLock {
             if let buffer = input.buffer { hg_gain(buffer.handle, gain) }
         }

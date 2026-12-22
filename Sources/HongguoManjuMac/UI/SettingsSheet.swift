@@ -1,217 +1,338 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsSheet: View {
+    private enum Page: String, CaseIterable {
+        case playback = "播放", window = "窗口", management = "管理", diagnostics = "诊断"
+    }
+
     @ObservedObject var controller: HongguoController
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedTab = 0
+    @State private var page: Page = .playback
+    @State private var savedConfig: RuntimeConfig?
+    @State private var copied = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("红果漫剧 · 设置")
-                    .font(.title3.bold())
+                Text("红果漫剧设置").font(.title3.weight(.semibold))
                 Spacer()
-                Button("完成") {
-                    controller.saveConfig()
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
+                Button("完成", action: finish)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
 
-            Picker("", selection: $selectedTab) {
-                Text("画质与音量").tag(0)
-                Text("账户与性能").tag(1)
-                Text("运行日志").tag(2)
+            Picker("设置分类", selection: $page) {
+                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
             .padding(.horizontal, 20)
-            .padding(.bottom, 10)
+            .padding(.bottom, 12)
 
             Divider()
-
-            if selectedTab == 0 {
-                playbackTab
-            } else if selectedTab == 1 {
-                updateAndEnvTab
-            } else {
-                logsTab
+            Group {
+                switch page {
+                case .playback: playbackTab
+                case .window: windowTab
+                case .management: managementTab
+                case .diagnostics: diagnosticsTab
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(width: 500, height: 520)
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
+        .tint(.mint)
+        .frame(width: 500, height: min(536, max(380, (NSScreen.main?.visibleFrame.height ?? 700) - 90)))
+        .onAppear { savedConfig = controller.config }
+        .onChange(of: page) { _, _ in saveChanges() }
+        .onChange(of: controller.config.enableAudio) { _, _ in saveChanges() }
+        .onExitCommand(perform: finish)
+        .onDisappear(perform: saveChanges)
+    }
+
+    private func saveChanges() {
+        guard savedConfig != controller.config else { return }
+        controller.saveConfig()
+        savedConfig = controller.config
+    }
+
+    private func finish() {
+        saveChanges()
+        dismiss()
+    }
+
+    private func heading(_ title: String, _ symbol: String) -> some View {
+        Label {
+            Text(title).fontWeight(.semibold)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.mint)
+        }
+    }
+
+    private func percentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Slider(value: value, in: range, step: 0.05, onEditingChanged: { editing in
+                if !editing { saveChanges() }
+            })
+            .accessibilityLabel(title)
+            Text(verbatim: "\(Int((value.wrappedValue * 100).rounded()))%")
+                .monospacedDigit()
+                .frame(width: 48, alignment: .trailing)
+        }
     }
 
     private var playbackTab: some View {
         Form {
-            Section("画面细节") {
-                Text("想看更清晰的正片？进入剧内「全屏观看」，轻点画面显示控制栏，按 ⇧⌘1 选择 1080P（如有）。")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(.secondary)
+            Section {
                 Toggle("自适应锐化", isOn: $controller.config.enableCasSharpening)
-                if controller.config.enableCasSharpening {
-                    HStack {
-                        Text("锐化强度")
-                        Slider(value: $controller.config.casStrength, in: 0.1...1.0, step: 0.05)
-                        Text(controller.config.casStrength.formatted(.percent.precision(.fractionLength(0))))
-                            .monospacedDigit()
-                            .frame(width: 46, alignment: .trailing)
-                    }
+                percentSlider("锐化强度", value: $controller.config.casStrength, range: 0.1...1)
+                    .disabled(!controller.config.enableCasSharpening)
+                VStack(alignment: .leading, spacing: 5) {
+                    LabeledContent("选择剧内 1080P") { Text("⇧⌘1").monospacedDigit() }
+                    Text("进入剧内「全屏观看」，轻点画面显示控制栏，按 ⇧⌘1 或点 HD。可选清晰度由剧集提供。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            } header: {
+                heading("画面", "rectangle.on.rectangle")
             }
 
-            Section("立体声 · 48 kHz") {
-                Toggle("播放声音", isOn: $controller.config.enableAudio)
-                    .onChange(of: controller.config.enableAudio) { _, _ in controller.saveConfig() }
-                HStack {
-                    Text("相对音量")
-                    Slider(value: $controller.config.volumeBoost, in: 0.5...1.8, step: 0.05) {
-                        Text("相对音量")
+            Section {
+                Toggle("启用音频通道", isOn: $controller.config.enableAudio)
+                if controller.config.enableAudio {
+                    Toggle(isOn: Binding(
+                        get: { controller.isMuted },
+                        set: { if $0 != controller.isMuted { controller.toggleMute() } }
+                    )) {
+                        HStack(spacing: 8) {
+                            Text("临时静音")
+                            Text("⇧⌘M").foregroundStyle(.secondary)
+                        }
                     }
-                    .onChange(of: controller.config.volumeBoost) { _, newVal in
-                        controller.audioClient.setVolumeGain(newVal)
+                    percentSlider("相对音量", value: $controller.config.volumeBoost, range: 0.5...1.8)
+                        .onChange(of: controller.config.volumeBoost) { _, gain in
+                            controller.audioClient.setVolumeGain(controller.isMuted ? 0 : gain)
+                        }
+                    Button("恢复默认音量并校准") {
+                        controller.config.volumeBoost = 1
+                        saveChanges()
+                        Task { await controller.calibrateMaxVolume() }
                     }
-                    Text("\(Int(controller.config.volumeBoost * 100))%")
-                        .monospacedDigit()
-                        .frame(width: 46, alignment: .trailing)
+                    .disabled(!controller.state.isStreaming)
                 }
-                Text("100% 为默认音量。拖动滑块可实时调整，不会更改 Mac 系统音量。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("恢复默认音量并校准") {
-                    controller.config.volumeBoost = 1.0
-                    controller.saveConfig()
-                    Task { await controller.calibrateMaxVolume() }
-                }
-            }
-
-            Section("macOS 原生全屏与窗口") {
-                Toggle("点击剧内「全屏观看」自动切入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
-                Picker("横屏全屏画面比例（⌘E 随时切换）", selection: $controller.config.landscapeDisplayMode) {
-                    ForEach(RuntimeConfig.LandscapeDisplayMode.allCases) { m in
-                        Text(m.title).tag(m)
-                    }
-                }
-                Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
-                Toggle("关闭窗口时暂停并待机，点击程序坞图标恢复", isOn: $controller.config.keepAliveInDockOnClose)
-            }
-
-            Section("画布分辨率") {
-                Picker("Android 画布", selection: $controller.config.resolution) {
-                    ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
-                        Text(r.title).tag(r)
-                    }
-                }
-                Text("画布决定界面分辨率。片源清晰度要在剧内选择，部分剧集最高为 720P。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("应用分辨率并重启内核（保留登录态）") {
-                    controller.saveConfig()
-                    dismiss()
-                    Task { await controller.restartKernelAndStream() }
-                }
-            }
-
-            Section("快捷键与硬件媒体键") {
-                LabeledContent("触控板双指滑 / 轻拂") { Text("滚动或切集").foregroundStyle(.secondary) }
-                LabeledContent("↑ / ↓ / 空格 / ⏯ 媒体键") { Text("上下集 / 暂停播放（支持 AirPods）").foregroundStyle(.secondary) }
-                LabeledContent("横屏 ← / →") { Text("快退 / 快进").foregroundStyle(.secondary) }
-                LabeledContent("Esc / 右键") { Text("返回或收起弹窗").foregroundStyle(.secondary) }
-                LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏（自动隐藏指针）/ 铺满").foregroundStyle(.secondary) }
-                LabeledContent("⌘T / ⌥⌘H / ⌘Q") { Text("置顶小窗 / 老板键秒藏 / 保存并退出").foregroundStyle(.secondary) }
+            } header: {
+                heading("声音 · 48 kHz 立体声", "waveform")
+            } footer: {
+                Text(controller.config.enableAudio
+                     ? "临时静音保留音频连接。100% 为默认音量，不改变 Mac 系统音量。"
+                     : "音频通道已关闭。重新启用后可用 ⇧⌘M 快速静音。")
             }
         }
-        .formStyle(.grouped)
     }
 
-    private var updateAndEnvTab: some View {
+    private var windowTab: some View {
         Form {
-            Section("账户与观看记录") {
-                Text("按 ⌘Q 退出时会同步本地数据。备份包含敏感账户信息，请妥善保管。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("立即备份当前登录态与追剧数据") {
-                    Task { await controller.backupUserAccountData() }
+            Section {
+                Toggle("横屏播放时自动进入全屏", isOn: $controller.config.autoFullScreenOnLandscape)
+                Picker("横屏画面比例", selection: $controller.config.landscapeDisplayMode) {
+                    ForEach(RuntimeConfig.LandscapeDisplayMode.allCases) { Text($0.title).tag($0) }
                 }
+                Toggle("窗口置顶", isOn: $controller.config.alwaysOnTop)
+                    .onChange(of: controller.config.alwaysOnTop) { _, _ in saveChanges() }
+            } header: {
+                heading("窗口与全屏", "macwindow")
+            } footer: {
+                Text("完整显示可保留选集和弹幕。放大或铺满时可能裁去部分边缘。")
             }
 
-            Section("红果漫剧官方 APK 更新") {
-                LabeledContent("当前版本") {
-                    Text(controller.installedVersion.map { "v\($0)" } ?? "读取中...")
+            Section {
+                Picker("关闭窗口时", selection: $controller.config.keepAliveInDockOnClose) {
+                    Text("退出红果漫剧").tag(false)
+                    Text("暂停并待机").tag(true)
                 }
-                HStack {
-                    Button(controller.isCheckingUpdate ? "正在检查..." : "从官网检查并一键升级") {
-                        dismiss()
-                        Task { await controller.checkAndUpdateFromOfficialSite() }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .onChange(of: controller.config.keepAliveInDockOnClose) { _, _ in saveChanges() }
+            } header: {
+                heading("点红色关闭按钮或按 ⌘W", "xmark.circle")
+            } footer: {
+                Text(controller.config.keepAliveInDockOnClose
+                     ? "待机时仍占用内存。点程序坞图标继续播放，按 ⌘Q 完全退出。"
+                     : "退出会关闭模拟器并释放内存。想稍后继续，可按 ⇧⌘H 暂停并待机。")
+            }
+
+            Section {
+                Grid(horizontalSpacing: 30, verticalSpacing: 10) {
+                    shortcutRow("全屏", "⌃⌘F", "画面比例", "⌘E")
+                    shortcutRow("窗口置顶", "⌘T", "暂停并待机", "⇧⌘H")
+                    shortcutRow("临时静音", "⇧⌘M", "剧内 1080P", "⇧⌘1")
+                    shortcutRow("上一集 / 下一集", "↑ / ↓", "播放 / 暂停", "空格")
+                    shortcutRow("横屏快退 / 快进", "← / →", "返回", "Esc / 右键")
+                    shortcutRow("关闭窗口", "⌘W", "退出", "⌘Q")
+                }
+                .padding(.vertical, 4)
+            } header: {
+                heading("快捷键", "keyboard")
+            } footer: {
+                Text("触控板双指滑动可滚动或切集。键盘和耳机的媒体键也能控制播放。")
+            }
+        }
+    }
+
+    private func shortcutRow(_ first: String, _ firstKey: String, _ second: String, _ secondKey: String) -> some View {
+        GridRow {
+            LabeledContent(first) { Text(firstKey) }
+            LabeledContent(second) { Text(secondKey) }
+        }
+        .font(.callout)
+    }
+
+    private var managementTab: some View {
+        Form {
+            Section {
+                Picker("画布分辨率", selection: $controller.config.resolution) {
+                    ForEach(RuntimeConfig.ResolutionPreset.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("处理器", selection: $controller.config.cpuCores) {
+                    ForEach(Set([4, 6, 8, controller.config.cpuCores]).sorted(), id: \.self) { count in
+                        Text("\(count) 核").tag(count)
                     }
-                    .disabled(controller.isCheckingUpdate)
-                    Button("导入本地 APK...") { chooseLocalAPK() }
                 }
-            }
-
-            Section("模拟器资源") {
-                Picker("虚拟 CPU 核数", selection: $controller.config.cpuCores) {
-                    Text("8 核").tag(8)
-                    Text("6 核（均衡）").tag(6)
-                    Text("4 核（轻载省电）").tag(4)
-                }
-                Picker("内存配额", selection: $controller.config.ramMB) {
+                Picker("内存", selection: $controller.config.ramMB) {
                     Text("6 GB（推荐）").tag(6144)
                     Text("8 GB").tag(8192)
                 }
-                Button("重启内核使算力配额生效") {
-                    controller.saveConfig()
-                    dismiss()
+                LabeledContent("Android 预编译") {
+                    Text(controller.compilationStatus)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("应用并重启模拟器") {
+                    finish()
                     Task { await controller.restartKernelAndStream() }
                 }
+                .disabled(!controller.state.isStreaming || controller.isCheckingUpdate)
+            } header: {
+                heading("画布与性能", "cpu")
+            } footer: {
+                Text("画布影响界面精细度，剧集清晰度需在播放器内选择。本组更改在重启模拟器后生效。")
+            }
+
+            Section {
+                LabeledContent("当前版本") {
+                    Text(controller.installedVersion.map { "v\($0)" } ?? "正在读取…")
+                }
+                HStack {
+                    Button(controller.isCheckingUpdate ? "正在检查…" : "从官网检查并升级") {
+                        finish()
+                        Task { await controller.checkAndUpdateFromOfficialSite() }
+                    }
+                    Button("导入本地 APK…", action: chooseLocalAPK)
+                }
+                .disabled(!controller.canUpdate)
+            } header: {
+                heading("红果 Android 应用", "arrow.down.app")
+            }
+
+            Section {
+                Button("备份账户与观看记录") {
+                    finish()
+                    Task { await controller.backupUserAccountData() }
+                }
+            } header: {
+                heading("本地备份", "externaldrive")
+            } footer: {
+                Text("备份可能包含登录凭据和个人记录，请妥善保管。")
             }
         }
-        .formStyle(.grouped)
     }
 
-    private var logsTab: some View {
-        VStack(spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let video = controller.metalRenderer.stats()
-                let audio = controller.audioClient.stats()
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: "画布 \(video.width) × \(video.height)   ·   已呈现 \(video.presented)   ·   替换或跳过 \(video.dropped)")
-                    if let audio, let source = controller.audioClient.source {
-                        Text(verbatim: "\(source.rawValue)   ·   缓冲 \(audio.available / 48) ms   ·   欠载 \(audio.underruns)   ·   重同步 \(audio.resyncs)")
-                    } else {
-                        Text(controller.config.enableAudio ? "音频尚未连接" : "声音已关闭")
-                    }
+    private var diagnosticsTab: some View {
+        VStack(spacing: 12) {
+            HStack {
+                heading("播放状态", "waveform.path.ecg")
+                Spacer()
+                Button(action: copySummary) {
+                    Label(copied ? "已复制" : "复制诊断摘要", systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
-                .font(.caption.monospacedDigit())
+                .controlSize(.small)
+                .help("只复制版本与播放统计到这台 Mac，不含日志或账户信息。")
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { copied = false }
+                }
+            }
+
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(diagnostics, id: \.self) { line in Text(verbatim: line) }
+                }
+                .font(.callout.monospacedDigit())
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+
             HStack {
-                Text("共 \(controller.logs.count) 条日志").font(.caption).foregroundStyle(.secondary)
+                heading("运行日志", "list.bullet.rectangle")
+                Text("\(controller.logs.count) 条").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("清空") { controller.logs.removeAll() }.buttonStyle(.link)
+                Button("清空") { controller.logs.removeAll() }
+                    .buttonStyle(.link)
+                    .disabled(controller.logs.isEmpty)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(controller.logs.enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                LazyVStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(controller.logs.enumerated().reversed()), id: \.offset) { _, line in
+                        Text(verbatim: line)
                             .font(.system(size: 11, design: .monospaced))
                             .textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(10)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                if controller.logs.isEmpty { Text("暂无日志").foregroundStyle(.secondary) }
+            }
+            Text("摘要只复制到本机剪贴板，不含日志或账户信息。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.bottom, 12)
+        .padding(20)
+    }
+
+    private var diagnostics: [String] {
+        let video = controller.metalRenderer.stats()
+        var lines = [
+            "画布 \(video.width) × \(video.height)   ·   已呈现 \(video.presented)   ·   替换或跳过 \(video.dropped)"
+        ]
+        if let source = controller.audioClient.source, let audio = controller.audioClient.stats() {
+            lines.append("\(source.rawValue)   ·   缓冲 \(audio.available / 48) ms   ·   欠载 \(audio.underruns)   ·   重同步 \(audio.resyncs)")
+        } else {
+            lines.append(controller.config.enableAudio ? "音频尚未连接" : "音频通道已关闭")
+        }
+        return lines
+    }
+
+    private func copySummary() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+        let lines = ["红果漫剧 Mac \(version)", "Android 应用 \(controller.installedVersion ?? "未连接")"] + diagnostics
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        copied = board.setString(lines.joined(separator: "\n"), forType: .string)
     }
 
     private func chooseLocalAPK() {
@@ -220,7 +341,7 @@ struct SettingsSheet: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            dismiss()
+            finish()
             Task { await controller.importAndInstallLocalAPK(url) }
         }
     }

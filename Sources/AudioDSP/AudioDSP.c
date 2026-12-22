@@ -35,7 +35,10 @@ HGBuffer *hg_create(float gain, uint32_t targetFrames, uint32_t reserveFrames) {
     atomic_init(&b->targetGain, gain);
     b->target = targetFrames < 960 ? 960 : (targetFrames > 4800 ? 4800 : targetFrames);
     b->reserve = reserveFrames > 2304 ? 2304 : reserveFrames;
-    b->protection = 20 * rate;
+    // The guest mixer starts before the feed, often with ~10 s of silence.
+    // Keep the existing reserve through the first fullscreen round trip.
+    // Steady-state latency and recovery after a later stall are unchanged.
+    b->protection = 32 * rate;
     b->gain = gain;
     b->step = 1;
     return b;

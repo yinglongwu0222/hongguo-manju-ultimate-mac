@@ -456,7 +456,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     /// Exact regex pattern matching ONLY the live QEMU binary for this AVD (bracket `[q]` prevents pgrep/pkill ever matching itself).
-    private var qemuProcessPattern: String {
+    var qemuProcessPattern: String {
         let name = NSRegularExpression.escapedPattern(for: RuntimeConfig.defaultAVDName)
         return #"^([^[:space:]]*/)?[q]emu-system-aarch64-headless([[:space:]].*)?[[:space:]]+-avd[[:space:]]+\#(name)([[:space:]]|$)"#
     }
@@ -506,48 +506,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         }
     }
 
-    /// Synchronously ensures no lingering `HongguoManju_ARM64` QEMU process survives app termination.
-    /// When `waitGracefullyFirst` is true (after `adb emu kill`), waits up to 3.5s for clean qcow2 flush before sending SIGTERM.
-    func synchronousKillAllForAVD(waitGracefullyFirst: Bool = false) {
-        let pattern = qemuProcessPattern
-        func qemuStillRunning() -> Bool {
-            let chk = Process()
-            chk.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-            chk.arguments = ["-f", pattern]
-            try? chk.run()
-            chk.waitUntilExit()
-            return chk.terminationStatus == 0
-        }
-
-        if waitGracefullyFirst {
-            let graceDeadline = Date().addingTimeInterval(3.5)
-            while Date() < graceDeadline {
-                if !qemuStillRunning() { return }
-                Thread.sleep(forTimeInterval: 0.15)
-            }
-        }
-
-        if !qemuStillRunning() { return }
-
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        p.arguments = ["-TERM", "-f", pattern]
-        try? p.run()
-        p.waitUntilExit()
-
-        let deadline = Date().addingTimeInterval(4.0)
-        while Date() < deadline {
-            if !qemuStillRunning() { return }
-            Thread.sleep(forTimeInterval: 0.15)
-        }
-
-        let fk = Process()
-        fk.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        fk.arguments = ["-KILL", "-f", pattern]
-        try? fk.run()
-        fk.waitUntilExit()
-    }
-
     func waitForEmulatorBoot(
         emulatorProcess: Process? = nil,
         timeoutSeconds: Int = 45,
@@ -594,19 +552,25 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
     // MARK: - Dedicated Hongguo Manju ADB Tuning & Controls
 
+    /// Settings live in this AVD, so they survive a cold boot. Don't issue
+    /// wm resets or rebuild system overlays while the first decoder starts.
     func applyGuestPerformanceTweaks(serial: String) async {
         guard let adb = findADB() else { return }
         let script = """
-        wm size reset >/dev/null 2>&1 || true
-        wm density reset >/dev/null 2>&1 || true
-        settings put secure immersive_mode_confirmations confirmed
-        settings put global window_animation_scale 0.5
-        settings put global transition_animation_scale 0.5
-        settings put global animator_duration_scale 0.75
-        cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
-        pm disable-user --user 0 com.android.quicksearchbox >/dev/null 2>&1 || true
+        marker=/data/local/tmp/hongguo-display-v35
+        [ -f "$marker" ] && exit 0
+        if wm size | grep -q 'Override size:'; then wm size reset || exit 1; fi
+        if wm density | grep -q 'Override density:'; then wm density reset || exit 1; fi
+        settings put secure immersive_mode_confirmations confirmed || exit 1
+        settings put global window_animation_scale 0 || exit 1
+        settings put global transition_animation_scale 0 || exit 1
+        settings put global animator_duration_scale 0.75 || exit 1
+        if ! cmd overlay list | grep -Fq '[x] com.android.internal.systemui.navbar.gestural'; then
+            cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
+        fi
+        touch "$marker"
         """
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 10)
     }
 
     /// Some AOSP images accept the media_session command without changing the
@@ -656,28 +620,67 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
     /// Take one WindowManager snapshot so focus, rotation and modal windows
     /// describe the same frame and we avoid three separate system dumps.
-    func queryDisplayAndFocusState(serial: String) async -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
+    struct DisplaySnapshot {
+        var rotation: Int?
+        var focus: (isHongguoForeground: Bool, isRootHomeFeed: Bool)?
+        var isPlayerForeground = false
+    }
+
+    // A display-only dump avoids enumerating every Android window, surface
+    // and animator while the player is starting a new activity.
+    func displayHandoff(serial: String) async -> (rotation: Int?, starting: Bool)? {
+        guard let adb = findADB() else { return nil }
+        let query = "dumpsys window displays | grep -E 'mCurrentRotation=|mCurrentFocus='"
+        guard let result = try? await run(executable: adb, arguments: ["-s", serial, "shell", query],
+                                          timeoutSeconds: 1), result.isSuccess else { return nil }
+        return (Self.rotation(in: result.stdout), Self.isStartingWindow(result.stdout))
+    }
+
+    static func isStartingWindow(_ output: String) -> Bool {
+        guard let line = output.split(whereSeparator: \.isNewline).first(where: { $0.contains("mCurrentFocus=") }) else {
+            return false // Unknown Android format. Don't block interaction.
+        }
+        return line.contains("mCurrentFocus=null") || line.contains("com.android.launcher") ||
+               line.contains("FallbackHome") || line.contains("Splash Screen") ||
+               (line.contains(RuntimeConfig.androidPackageName + "/") && line.contains(".SplashActivity"))
+    }
+
+    /// During activity handoff mCurrentFocus may be null for several frames.
+    /// Rotation is still valid. Never use partial focus data to relaunch the app.
+    func queryDisplayAndFocusState(serial: String) async -> DisplaySnapshot? {
         guard let adb = findADB() else { return nil }
         let cmd = "dumpsys window | grep -E 'mCurrentRotation=|mCurrentFocus=|WindowStateAnimator.*com[.]kylin[.]read/'"
-        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 4),
+        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 2),
               res.isSuccess else { return nil }
-        return Self.displayAndFocusState(in: res.stdout)
+        return Self.displaySnapshot(in: res.stdout)
+    }
+
+    static func displaySnapshot(in output: String) -> DisplaySnapshot {
+        if let info = displayAndFocusState(in: output) {
+            let focus = output.split(whereSeparator: \.isNewline).first { $0.contains("mCurrentFocus=") }
+            return DisplaySnapshot(rotation: info.rotation, focus: (info.isHongguoForeground, info.isRootHomeFeed),
+                                   isPlayerForeground: focus?.contains(RuntimeConfig.androidPackageName + "/") == true)
+        }
+        return DisplaySnapshot(rotation: rotation(in: output), focus: nil)
+    }
+
+    static func rotation(in output: String) -> Int? {
+        guard let marker = output.range(of: "mCurrentRotation=") else { return nil }
+        switch output[marker.upperBound...].prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }) {
+        case "ROTATION_0", "0": return 0
+        case "ROTATION_90", "1": return 1
+        case "ROTATION_180", "2": return 2
+        case "ROTATION_270", "3": return 3
+        default: return nil
+        }
     }
 
     static func displayAndFocusState(in output: String) -> (isHongguoForeground: Bool, isRootHomeFeed: Bool, rotation: Int)? {
-        var rotation: Int?
+        let rotation = rotation(in: output)
         var focus: String?
         var windowCount = 0
         for line in output.split(whereSeparator: \.isNewline) {
-            if rotation == nil, let marker = line.range(of: "mCurrentRotation=") {
-                switch line[marker.upperBound...].prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }) {
-                case "ROTATION_0", "0": rotation = 0
-                case "ROTATION_90", "1": rotation = 1
-                case "ROTATION_180", "2": rotation = 2
-                case "ROTATION_270", "3": rotation = 3
-                default: return nil
-                }
-            } else if focus == nil, let marker = line.range(of: "mCurrentFocus=") {
+            if focus == nil, let marker = line.range(of: "mCurrentFocus=") {
                 focus = line[marker.upperBound...].trimmingCharacters(in: .whitespaces)
             } else if line.drop(while: \.isWhitespace).hasPrefix("WindowStateAnimator{"),
                       line.contains(RuntimeConfig.androidPackageName + "/") {
@@ -696,15 +699,45 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return (!isLauncher, isHome, rotation)
     }
 
-    func installedHongguoVersion(serial: String) async -> String? {
-        guard let adb = findADB() else { return nil }
-        guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", "dumpsys", "package", RuntimeConfig.androidPackageName], timeoutSeconds: 10),
-              res.isSuccess else { return nil }
-        for line in res.stdout.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("versionName=") {
-                return String(trimmed.dropFirst("versionName=".count))
+    struct GuestPackage {
+        let version: String
+        let compilation: String?
+
+        var summary: String {
+            switch compilation {
+            case "speed": return "完整预编译"
+            case "speed-profile": return "常用代码预编译"
+            case "verify": return "按需编译"
+            default: return "系统管理"
             }
+        }
+    }
+
+    static func guestPackage(in output: String) -> GuestPackage? {
+        var version: String?
+        var compilation: String?
+        for line in output.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("versionName=") { version = String(text.dropFirst("versionName=".count)) }
+            if text.contains("known secondary dex files:") { break }
+            if compilation == nil, text.hasPrefix("arm64:"), let start = text.range(of: "[status=") {
+                compilation = String(text[start.upperBound...].prefix(while: { $0 != "]" }))
+            }
+        }
+        guard let version, !version.isEmpty else { return nil }
+        return GuestPackage(version: version, compilation: compilation)
+    }
+
+    func installedGuestPackage(serial: String) async throws -> GuestPackage? {
+        guard let adb = findADB() else { throw POSIXError(.ENOENT) }
+        let result = try await run(executable: adb, arguments: ["-s", serial, "shell", "dumpsys", "package", RuntimeConfig.androidPackageName], timeoutSeconds: 10)
+        guard result.isSuccess, !result.stdout.isEmpty else { throw POSIXError(.EIO) }
+        if let pkg = Self.guestPackage(in: result.stdout) { return pkg }
+        guard result.stdout.contains("Unable to find package") || result.stdout.contains("Unknown package") else {
+            // A partial boot response must never reinstall an existing APK.
+            let check = try await run(executable: adb, arguments: ["-s", serial, "shell", "pm", "list", "packages", RuntimeConfig.androidPackageName], timeoutSeconds: 6)
+            if check.isSuccess, !check.stdout.contains("package:" + RuntimeConfig.androidPackageName) { return nil }
+            throw POSIXError(.EAGAIN)
         }
         return nil
     }
@@ -719,23 +752,33 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         }
     }
 
-    func optimizeHongguoAOT(serial: String, fullSpeed: Bool = false) async {
+    /// Ask ART only after an installation. The compiler may choose a weaker
+    /// filter, so the caller always reads the resulting package state.
+    func optimizeHongguoAOT(serial: String) async {
         guard let adb = findADB() else { return }
-        let mode = fullSpeed ? "speed" : "speed-profile"
         _ = try? await run(
             executable: adb,
-            arguments: ["-s", serial, "shell", "cmd", "package", "compile", "-m", mode, "-f", RuntimeConfig.androidPackageName],
-            timeoutSeconds: 180
+            arguments: ["-s", serial, "shell", "cmd", "package", "compile", "-m", "speed",
+                        "--primary-dex", RuntimeConfig.androidPackageName],
+            timeoutSeconds: 420
         )
     }
 
-    func launchHongguoApp(serial: String) async {
-        guard let adb = findADB() else { return }
-        _ = try? await run(
-            executable: adb,
+    @discardableResult
+    func launchHongguoApp(serial: String) async -> Bool {
+        guard let adb = findADB() else { return false }
+        let args = ["-s", serial, "shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+                    "-c", "android.intent.category.LAUNCHER", "-p", RuntimeConfig.androidPackageName, "-f", "0x10200000"]
+        let result = try? await run(executable: adb, arguments: args, timeoutSeconds: 18)
+        if let result, result.isSuccess, !result.combinedOutput.contains("Error:") { return true }
+        guard !Task.isCancelled, await isDedicatedEmulator(serial: serial, adb: adb) else { return false }
+        // Only fall back when the launcher intent could not be resolved. A
+        // slow app may already own the screen when the -W deadline expires.
+        if let focus = await queryDisplayAndFocusState(serial: serial), focus.isPlayerForeground { return true }
+        let fallback = try? await run(executable: adb,
             arguments: ["-s", serial, "shell", "monkey", "-p", RuntimeConfig.androidPackageName, "-c", "android.intent.category.LAUNCHER", "1"],
-            timeoutSeconds: 15
-        )
+            timeoutSeconds: 8)
+        return fallback?.isSuccess == true
     }
 
     func resumeIfPaused(serial: String) async {

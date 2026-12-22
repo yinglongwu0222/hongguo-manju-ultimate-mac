@@ -1,36 +1,53 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var controller: HongguoController?
+    private var waitingForShutdown = false
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let controller else { return true }
         if controller.config.keepAliveInDockOnClose {
-            Task { @MainActor in
-                controller.enterStandby()
-            }
-            return false
+            controller.enterStandby()
+        } else {
+            // A MenuBarExtra can keep the process alive after the last window.
+            // Send a real quit request for both the close button and ⌘W.
+            NSApp.terminate(nil)
         }
-        return true
+        return false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let controller {
-            Task { @MainActor in
-                controller.wakeFromStandby()
-            }
-        }
+        guard !waitingForShutdown else { return false }
+        controller?.wakeFromStandby()
         return true
     }
 
+    func applicationDidUnhide(_ notification: Notification) {
+        controller?.resumeStandbyIfNeeded()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !waitingForShutdown else { return .terminateLater }
+        guard let shutdown = controller?.beginShutdownForTermination() else { return .terminateNow }
+        waitingForShutdown = true
+        shutdown.whenFinished { [weak self] in
+            self?.waitingForShutdown = false
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        controller?.synchronousShutdownForTermination()
+        // Also cover a system shutdown that skipped the deferred quit callback.
+        controller?.beginShutdownForTermination()?.waitIfNeeded()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        guard let controller else { return true }
-        return !controller.config.keepAliveInDockOnClose
+        // Standby has no closed windows. If SwiftUI already closed the window,
+        // never leave an unreachable menu-only process behind.
+        true
     }
 }
 
@@ -59,6 +76,9 @@ struct HongguoManjuApp: App {
             CommandMenu("观剧控制") {
                 Button("下一集") { controller.nextEpisode() }
                 Button("上一集") { controller.previousEpisode() }
+                Button(controller.isMuted ? "取消静音" : "静音") { controller.toggleMute() }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(!controller.config.enableAudio)
                 Button("暂停 / 播放") { controller.togglePlayPause() }
                 Button("返回") { controller.handleSmartBack() }
                 Divider()
@@ -66,12 +86,12 @@ struct HongguoManjuApp: App {
                     .keyboardShortcut("f", modifiers: [.command, .control])
                 Button("选择剧内 1080P") { controller.selectHD() }
                     .keyboardShortcut("1", modifiers: [.command, .shift])
-                Button("全屏铺满 / 原比例") { controller.toggleVideoFillMode() }
+                Button("切换横屏画面比例") { controller.toggleVideoFillMode() }
                     .keyboardShortcut("e", modifiers: [.command])
                 Button("置顶小窗") { controller.toggleAlwaysOnTop() }
                     .keyboardShortcut("t", modifiers: [.command])
-                Button("老板键：静音秒藏") { controller.enterStandby() }
-                    .keyboardShortcut("h", modifiers: [.command, .option])
+                Button("暂停并待机") { controller.enterStandby() }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
                 Button("强制旋转屏幕") { controller.toggleRotate() }
                     .keyboardShortcut("r", modifiers: [.command])
                 Divider()
@@ -82,6 +102,7 @@ struct HongguoManjuApp: App {
                     Task { await controller.checkAndUpdateFromOfficialSite() }
                 }
                 .keyboardShortcut("u", modifiers: [.command])
+                .disabled(!controller.canUpdate)
             }
         }
 
