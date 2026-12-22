@@ -136,26 +136,58 @@ final class HongguoController: ObservableObject {
             }
 
             let serial: String
-            if let existing = await cli.activeEmulatorSerial() {
+            if let existing = await cli.activeEmulatorSerial(),
+               let adb = cli.findADB(),
+               let boot = try? await cli.run(executable: adb, arguments: ["-s", existing, "shell", "getprop", "sys.boot_completed"], timeoutSeconds: 4),
+               boot.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "1" {
                 serial = existing
-                appendLog("复用后台内核：\(serial)")
+                appendLog("复用已就绪内核：\(serial)")
             } else {
-                state = .launching("正在启动 M 芯片专用引擎（约 6 秒）...")
-                let proc = try cli.spawnHeadlessEmulator(config: config) { [weak self] out in
-                    if out.contains("ERROR") || out.contains("FATAL") {
-                        Task { @MainActor in self?.appendLog("[Kernel] \(out.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                // Boot with automatic 1-time self-healing retry if an old lock/orphan caused instant exit
+                var bootedSerial: String?
+                var lastErr: Error?
+                for attempt in 1...2 {
+                    state = .launching(attempt == 1 ? "正在唤醒 M 芯片内核（1/3 · 加载系统）..." : "检测到残留锁，正在自动清理并重试启动...")
+                    await cli.ensureNoOrphanedEmulatorProcess()
+
+                    do {
+                        let proc = try cli.spawnHeadlessEmulator(config: config) { [weak self] out in
+                            if out.contains("ERROR") || out.contains("FATAL") {
+                                Task { @MainActor in self?.appendLog("[Kernel] \(out.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                            }
+                        }
+                        emulatorProcess = proc
+                        let s = try await cli.waitForEmulatorBoot(emulatorProcess: proc, timeoutSeconds: 45) { [weak self] elapsed, adbOnline in
+                            Task { @MainActor in
+                                guard let self, case .launching = self.state else { return }
+                                if adbOnline {
+                                    self.state = .launching("正在唤醒 M 芯片内核（2/3 · 初始化画面与音频 · \(elapsed)s）...")
+                                } else {
+                                    self.state = .launching("正在唤醒 M 芯片内核（1/3 · 加载系统 · \(elapsed)s）...")
+                                }
+                            }
+                        }
+                        bootedSerial = s
+                        break
+                    } catch {
+                        lastErr = error
+                        appendLog("第 \(attempt) 次启动未就绪：\(error.localizedDescription)")
+                        await cli.ensureNoOrphanedEmulatorProcess()
                     }
                 }
-                emulatorProcess = proc
-                serial = try await cli.waitForEmulatorBoot(timeoutSeconds: 95)
+                guard let readySerial = bootedSerial else {
+                    throw lastErr ?? NSError(domain: "HongguoController", code: 7001, userInfo: [NSLocalizedDescriptionKey: "内核启动失败，请点击重试。"])
+                }
+                serial = readySerial
                 appendLog("纯净 AOSP 14 内核就绪（8核 + 防 App Nap）：\(serial)")
             }
             activeSerial = serial
 
-            await cli.applyGuestPerformanceTweaks(serial: serial)
-
+            // Check APK presence fast; if already installed (99% of launches), launch Hongguo & connect Metal IMMEDIATELY
+            // while running guest tweaks, audio, and version query in parallel to save 3-5 seconds!
             var version = await cli.installedHongguoVersion(serial: serial)
             if version == nil {
+                await cli.applyGuestPerformanceTweaks(serial: serial)
                 var apkURL = RuntimeConfig.latestAPKFile
                 if !FileManager.default.fileExists(atPath: apkURL.path) {
                     state = .downloadingAPK(0, "正在从官网拉取红果漫剧官方原版...")
@@ -174,21 +206,27 @@ final class HongguoController: ObservableObject {
             }
             installedVersion = version
 
-            state = .launching("正在打开红果漫剧...")
-            await cli.launchHongguoApp(serial: serial)
-
+            state = .launching("正在进入红果漫剧（3/3）...")
             videoClient.stop()
             audioClient.stop()
             controlClient.stop()
 
+            // Fire Hongguo launch & Metal zero-copy video concurrently for fastest first frame!
+            async let launchTask: Void = cli.launchHongguoApp(serial: serial)
+            async let tweaksTask: Void = cli.applyGuestPerformanceTweaks(serial: serial)
             try await videoClient.start()
+            _ = await (launchTask, tweaksTask)
+
             if config.enableAudio {
                 audioClient.setVolumeGain(config.volumeBoost)
                 audioClient.setMuted(false)
                 try? await audioClient.start()
             }
             if envStatus.scrcpyPath != nil {
-                try? await controlClient.start(cli: cli, serial: serial, enableAudio: false)
+                Task { [weak self] in
+                    guard let self else { return }
+                    try? await self.controlClient.start(cli: self.cli, serial: serial, enableAudio: false)
+                }
             }
 
             startSleepAssertion()
@@ -288,11 +326,8 @@ final class HongguoController: ObservableObject {
                 _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
             }
             await cli.gracefulStopEmulator(serial: serial)
-            for _ in 0..<25 {
-                if await cli.queryEmulatorResourceUsage() == nil { break }
-                try? await Task.sleep(nanoseconds: 400_000_000)
-            }
         }
+        await cli.ensureNoOrphanedEmulatorProcess()
         activeSerial = nil
         await launchTheater()
     }
@@ -305,7 +340,7 @@ final class HongguoController: ObservableObject {
     }
 
     /// Flushes Android `/data` filesystem (`adb shell sync`) and cleanly stops QEMU on `⌘Q` or macOS shutdown
-    /// so logged-in account tokens, cookies, and watch history persist 100% across quits and reboots!
+    /// — even if the user quits mid-boot before `activeSerial` is assigned, guarantees ZERO orphan QEMU processes!
     func synchronousShutdownForTermination() {
         watchdogTask?.cancel()
         interactionCheckTask?.cancel()
@@ -315,6 +350,7 @@ final class HongguoController: ObservableObject {
         videoClient.stop()
         controlClient.stop()
 
+        var sentGracefulKill = false
         if let adb = cli.findADB(), let serial = activeSerial {
             let syncProc = Process()
             syncProc.executableURL = URL(fileURLWithPath: adb)
@@ -329,16 +365,14 @@ final class HongguoController: ObservableObject {
             killProc.environment = cli.buildEnvironment()
             try? killProc.run()
             killProc.waitUntilExit()
+            sentGracefulKill = true
+        }
 
-            if let emu = emulatorProcess {
-                let deadline = Date().addingTimeInterval(8.0)
-                while emu.isRunning && Date() < deadline {
-                    Thread.sleep(forTimeInterval: 0.15)
-                }
-            }
-        } else if let emu = emulatorProcess, emu.isRunning {
+        if let emu = emulatorProcess, emu.isRunning, !sentGracefulKill {
             emu.terminate()
         }
+        // Wait for clean qcow2 flush first if adb emu kill ran; otherwise clean up mid-boot QEMU immediately!
+        cli.synchronousKillAllForAVD(waitGracefullyFirst: sentGracefulKill)
     }
 
     // MARK: - Smart Back (NEVER drops to Android Google Desktop!) & Native macOS Full Screen

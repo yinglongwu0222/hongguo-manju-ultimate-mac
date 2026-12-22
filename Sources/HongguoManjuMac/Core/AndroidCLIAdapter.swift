@@ -477,22 +477,138 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return proc
     }
 
-    func waitForEmulatorBoot(timeoutSeconds: Int = 90) async throws -> String {
+    /// Cleans up any leftover/orphaned/shutting-down `qemu-system-aarch64` process for `HongguoManju_ARM64`
+    /// and removes stale `.lock` files so launching NEVER silently crashes with "Running multiple emulators with the same AVD"!
+    func ensureNoOrphanedEmulatorProcess() async {
+        // 1. Check if an emulator process for our AVD is currently alive (e.g. still shutting down after a fast Cmd+Q -> Reopen)
+        func isQemuRunning() async -> Bool {
+            let res = try? await runShell("pgrep -f 'qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)' >/dev/null 2>&1 && echo YES || echo NO", timeoutSeconds: 4)
+            return res?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "YES"
+        }
+
+        if await isQemuRunning() {
+            // Give any graceful shutdown up to 3.5s first
+            for _ in 0..<7 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if !(await isQemuRunning()) { break }
+            }
+        }
+
+        // If still stuck/orphaned (e.g. user quit mid-boot or emulator hung offline), terminate cleanly
+        if await isQemuRunning() {
+            if let adb = findADB() {
+                _ = try? await run(executable: adb, arguments: ["-s", "emulator-5554", "emu", "kill"], timeoutSeconds: 4)
+            }
+            _ = try? await runShell("pkill -TERM -f 'qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)' 2>/dev/null || true", timeoutSeconds: 4)
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if !(await isQemuRunning()) { break }
+            }
+            if await isQemuRunning() {
+                _ = try? await runShell("pkill -KILL -f 'qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)' 2>/dev/null || true", timeoutSeconds: 4)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+
+        // Remove stale AVD lock files ONLY when zero qemu processes for this AVD are running
+        if !(await isQemuRunning()) {
+            let lockNames = ["hardware-qemu.ini.lock", "multiinstance.lock", "userdata-qemu.img.qcow2.lock", "cache.img.qcow2.lock"]
+            for name in lockNames {
+                try? fm.removeItem(at: RuntimeConfig.avdDirectory.appendingPathComponent(name))
+            }
+        }
+    }
+
+    /// Synchronously ensures no lingering `HongguoManju_ARM64` QEMU process survives app termination.
+    /// When `waitGracefullyFirst` is true (after `adb emu kill`), waits up to 3.5s for clean qcow2 flush before sending SIGTERM.
+    func synchronousKillAllForAVD(waitGracefullyFirst: Bool = false) {
+        func qemuStillRunning() -> Bool {
+            let chk = Process()
+            chk.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            chk.arguments = ["-f", "qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)"]
+            try? chk.run()
+            chk.waitUntilExit()
+            return chk.terminationStatus == 0
+        }
+
+        if waitGracefullyFirst {
+            let graceDeadline = Date().addingTimeInterval(3.5)
+            while Date() < graceDeadline {
+                if !qemuStillRunning() { return }
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+        }
+
+        if !qemuStillRunning() { return }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        p.arguments = ["-TERM", "-f", "qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)"]
+        try? p.run()
+        p.waitUntilExit()
+
+        let deadline = Date().addingTimeInterval(4.0)
+        while Date() < deadline {
+            if !qemuStillRunning() { return }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+
+        let fk = Process()
+        fk.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        fk.arguments = ["-KILL", "-f", "qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)"]
+        try? fk.run()
+        fk.waitUntilExit()
+    }
+
+    func waitForEmulatorBoot(
+        emulatorProcess: Process? = nil,
+        timeoutSeconds: Int = 45,
+        onTick: (@Sendable (Int, Bool) -> Void)? = nil
+    ) async throws -> String {
         guard let adb = findADB() else {
             throw NSError(domain: "HongguoManjuMac", code: 2002, userInfo: [NSLocalizedDescriptionKey: "未找到 adb。"])
         }
         _ = try? await run(executable: adb, arguments: ["start-server"], timeoutSeconds: 10)
 
-        for _ in 0..<timeoutSeconds {
+        let startTime = Date()
+        var restartedAdbServer = false
+
+        while true {
+            let elapsed = Int(Date().timeIntervalSince(startTime))
+            if elapsed >= timeoutSeconds {
+                throw NSError(domain: "HongguoManjuMac", code: 2003, userInfo: [
+                    NSLocalizedDescriptionKey: "等待 ARM64 内核启动超时（\(timeoutSeconds)s），正在自动清理重试。"
+                ])
+            }
+
+            // FAIL FAST: if emulator died on launch (e.g. lock/port error), don't spin blindly!
+            if elapsed >= 2, let proc = emulatorProcess, !proc.isRunning {
+                let qemuAlive = (try? await runShell("pgrep -f 'qemu-system-aarch64.*\(RuntimeConfig.defaultAVDName)' >/dev/null 2>&1 && echo YES || echo NO", timeoutSeconds: 3))?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "YES"
+                if !qemuAlive {
+                    throw NSError(domain: "HongguoManjuMac", code: 2004, userInfo: [
+                        NSLocalizedDescriptionKey: "底层引擎意外退出（状态码 \(proc.terminationStatus)），将自动清理锁文件重试。"
+                    ])
+                }
+            }
+
             if let serial = await activeEmulatorSerial() {
-                if let boot = try? await run(executable: adb, arguments: ["-s", serial, "shell", "getprop", "sys.boot_completed"], timeoutSeconds: 5),
+                onTick?(elapsed, true)
+                if let boot = try? await run(executable: adb, arguments: ["-s", serial, "shell", "getprop", "sys.boot_completed"], timeoutSeconds: 4),
                    boot.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "1" {
                     return serial
                 }
+            } else {
+                onTick?(elapsed, false)
+                // Self-heal stuck adb daemon if device hasn't appeared after 18s
+                if elapsed >= 18 && !restartedAdbServer {
+                    restartedAdbServer = true
+                    _ = try? await run(executable: adb, arguments: ["kill-server"], timeoutSeconds: 5)
+                    _ = try? await run(executable: adb, arguments: ["start-server"], timeoutSeconds: 8)
+                }
             }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
+
+            try await Task.sleep(nanoseconds: 500_000_000)
         }
-        throw NSError(domain: "HongguoManjuMac", code: 2003, userInfo: [NSLocalizedDescriptionKey: "等待 ARM64 内核启动超时。"])
     }
 
     // MARK: - Dedicated Hongguo Manju ADB Tuning & Controls
