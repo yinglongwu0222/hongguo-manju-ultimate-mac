@@ -121,7 +121,7 @@ final class HongguoController: ObservableObject {
         isInStandby = false
         envStatus = cli.inspectEnvironment()
         state = .launching("正在唤醒红果漫剧...")
-        appendLog("启动红果剧场 v3.1（ProMotion 120Hz 零拷贝 Metal + CAS 锐化 + YouTube 标准响度）")
+        appendLog("启动红果剧场 v3.3（真 1080P/2K Catmull-Rom + CAS 超清锐化 · 零电流声自适应音频引擎）")
 
         do {
             if !envStatus.isReadyForPureWindow {

@@ -45,8 +45,8 @@ struct SettingsSheet: View {
 
     private var playbackTab: some View {
         Form {
-            Section("声音与响度校准（已对齐 YouTube -14 LUFS 标准）") {
-                Toggle("开启立体声原声直出（gRPC 声卡直采）", isOn: $controller.config.enableAudio)
+            Section("零电流声立体声音频引擎（自适应时钟同步 · 对齐主流视频响度）") {
+                Toggle("开启零电流声立体声直出（连续环形缓冲）", isOn: $controller.config.enableAudio)
                 HStack {
                     Text("相对响度")
                     Slider(value: $controller.config.volumeBoost, in: 0.5...1.8, step: 0.05) {
@@ -69,8 +69,8 @@ struct SettingsSheet: View {
                 }
             }
 
-            Section("Metal CAS 实时动漫超清锐化（0% CPU 开销）") {
-                Toggle("开启 Metal CAS 对比度自适应锐化（推荐）", isOn: $controller.config.enableCasSharpening)
+            Section("视网膜超清放大 + 动漫锐化（Catmull-Rom + CAS · 0% CPU）") {
+                Toggle("开启视网膜超清放大与动漫锐化（推荐）", isOn: $controller.config.enableCasSharpening)
                     .onChange(of: controller.config.enableCasSharpening) { _, on in
                         controller.metalRenderer.sharpenStrength = on ? Float(controller.config.casStrength) : 0
                     }
@@ -101,13 +101,13 @@ struct SettingsSheet: View {
                 Toggle("点红叉关闭窗口时后台静默待机（点击程序坞 0.1 秒秒开）", isOn: $controller.config.keepAliveInDockOnClose)
             }
 
-            Section("Apple Silicon 零拷贝 Metal 渲染分辨率") {
+            Section("无损渲染分辨率（已升级默认真 1080P / 可选 2K）") {
                 Picker("无损渲染档位", selection: $controller.config.resolution) {
                     ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
                         Text(r.title).tag(r)
                     }
                 }
-                Text("统一内存零拷贝直出 Metal，三档均为 18:9 比例，均完整保留剧内「全屏观看」按钮。")
+                Text("统一内存零拷贝直出显卡，四档均为 18:9 比例，完整保留剧内「全屏观看」按钮；推荐真 1080P 或 2K 媲美手机清晰度。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("应用分辨率并重启内核（保留登录态）") {

@@ -53,7 +53,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
     }
 
-    private var _autoCropLandscapeTo169: Bool = true
+    private var _autoCropLandscapeTo169: Bool = false
     var autoCropLandscapeTo169: Bool {
         get { textureLock.withLock { _autoCropLandscapeTo169 } }
         set {
@@ -66,7 +66,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
     }
 
-    private var _sharpenStrength: Float = 0.45
+    private var _sharpenStrength: Float = 0.65
     var sharpenStrength: Float {
         get { textureLock.withLock { _sharpenStrength } }
         set {
@@ -155,19 +155,64 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             return out;
         }
 
+        // 9-bilinear-fetch Catmull-Rom Bicubic upscaler (true 16-tap quality) with local anti-ringing clamp.
+        // Eliminates plain bilinear softness when upscaling 1080P onto 3024x1964 Retina displays!
+        inline float3 sampleCatmullRomAR(texture2d<float> tex, sampler samp, float2 uv, float2 texSize, float2 invTexSize) {
+            float2 samplePos = uv * texSize;
+            float2 tc1 = floor(samplePos - 0.5) + 0.5;
+            float2 f = samplePos - tc1;
+            float2 f2 = f * f;
+            float2 f3 = f2 * f;
+
+            float2 w0 = f2 - 0.5 * (f3 + f);
+            float2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+            float2 w3 = 0.5 * (f3 - f2);
+            float2 w2 = 1.0 - w0 - w1 - w3;
+
+            float2 w12 = w1 + w2;
+            float2 offset12 = w2 / max(w12, float2(0.0001));
+
+            float2 tc0 = (tc1 - 1.0) * invTexSize;
+            float2 tc3 = (tc1 + 2.0) * invTexSize;
+            float2 tc12 = (tc1 + offset12) * invTexSize;
+
+            float3 c00 = tex.sample(samp, float2(tc0.x,  tc0.y)).rgb;
+            float3 c10 = tex.sample(samp, float2(tc12.x, tc0.y)).rgb;
+            float3 c20 = tex.sample(samp, float2(tc3.x,  tc0.y)).rgb;
+
+            float3 c01 = tex.sample(samp, float2(tc0.x,  tc12.y)).rgb;
+            float3 c11 = tex.sample(samp, float2(tc12.x, tc12.y)).rgb;
+            float3 c21 = tex.sample(samp, float2(tc3.x,  tc12.y)).rgb;
+
+            float3 c02 = tex.sample(samp, float2(tc0.x,  tc3.y)).rgb;
+            float3 c12 = tex.sample(samp, float2(tc12.x, tc3.y)).rgb;
+            float3 c22 = tex.sample(samp, float2(tc3.x,  tc3.y)).rgb;
+
+            float3 row0 = c00 * w0.x + c10 * w12.x + c20 * w3.x;
+            float3 row1 = c01 * w0.x + c11 * w12.x + c21 * w3.x;
+            float3 row2 = c02 * w0.x + c12 * w12.x + c22 * w3.x;
+            float3 bicubic = row0 * w0.y + row1 * w12.y + row2 * w3.y;
+
+            // Local anti-ringing clamp against immediate neighbors so white subtitles NEVER get dark ringing halos
+            float3 lo = min(c11, min(min(c10, c12), min(c01, c21)));
+            float3 hi = max(c11, max(max(c10, c12), max(c01, c21)));
+            return clamp(bicubic, lo, hi);
+        }
+
         fragment float4 hg_fragment(VertexOut in [[stage_in]],
                                     constant Uniforms &u [[buffer(0)]],
                                     texture2d<float> tex [[texture(0)]],
                                     sampler samp [[sampler(0)]]) {
-            float4 center = tex.sample(samp, in.uv);
+            float2 texSize = float2(float(tex.get_width()), float(tex.get_height()));
+            float2 texel = 1.0 / texSize;
+
+            // Step 1: Retina-grade Catmull-Rom Bicubic upsampling (razor-sharp lines & subtitles vs blurry bilinear!)
+            float3 c = sampleCatmullRomAR(tex, samp, in.uv, texSize, texel);
             if (u.sharpenStrength <= 0.001) {
-                return center;
+                return float4(clamp(c, 0.0, 1.0), 1.0);
             }
 
-            // 5-tap AMD FidelityFX Contrast-Adaptive Sharpening (CAS):
-            // Enhances anime/manju edges and subtitles cleanly without overshoot halos or noise amplification (~0.08ms on M-chip GPU)
-            float2 texel = float2(1.0 / float(tex.get_width()), 1.0 / float(tex.get_height()));
-            float3 c = center.rgb;
+            // Step 2: 5-tap AMD FidelityFX Contrast-Adaptive Sharpening (CAS) tuned for Retina anime/manju crispness
             float3 n = tex.sample(samp, in.uv + float2(0.0, -texel.y)).rgb;
             float3 s = tex.sample(samp, in.uv + float2(0.0,  texel.y)).rgb;
             float3 w = tex.sample(samp, in.uv + float2(-texel.x, 0.0)).rgb;
@@ -176,7 +221,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             float3 minRGB = min(c, min(min(n, s), min(w, e)));
             float3 maxRGB = max(c, max(max(n, s), max(w, e)));
             float3 amp = clamp(min(minRGB, 1.0 - maxRGB) / max(maxRGB, 0.0001), 0.0, 1.0);
-            float3 weight = sqrt(amp) * (-0.18 * u.sharpenStrength);
+            float3 weight = sqrt(amp) * (-0.20 * u.sharpenStrength);
             float3 sharp = (c + (n + s + w + e) * weight) / (1.0 + 4.0 * weight);
             return float4(clamp(sharp, 0.0, 1.0), 1.0);
         }
@@ -213,7 +258,9 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         if let metalLayer = view.layer as? CAMetalLayer {
             metalLayer.displaySyncEnabled = true
             metalLayer.allowsNextDrawableTimeout = false
+            metalLayer.contentsScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         }
+        view.autoResizeDrawable = true
         view.delegate = self
     }
 
@@ -317,7 +364,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         rotationMode: Int32
     ) {
         let (rawW, rawH, rot, fill, crop169) = textureLock.withLock {
-            (texWidth > 0 ? texWidth : 900, texHeight > 0 ? texHeight : 1800, _androidRotation, _fillEntireScreen, _autoCropLandscapeTo169)
+            (texWidth > 0 ? texWidth : 1080, texHeight > 0 ? texHeight : 2160, _androidRotation, _fillEntireScreen, _autoCropLandscapeTo169)
         }
 
         let rotMode: Int32
@@ -381,7 +428,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     func panelPoint(fromLogicalU u: CGFloat, v: CGFloat) -> (x: Int, y: Int) {
         let (rawW, rawH, rot) = textureLock.withLock {
-            (texWidth > 0 ? texWidth : 900, texHeight > 0 ? texHeight : 1800, _androidRotation)
+            (texWidth > 0 ? texWidth : 1080, texHeight > 0 ? texHeight : 2160, _androidRotation)
         }
 
         let cu = max(0, min(1, u))
@@ -535,6 +582,10 @@ final class InteractiveMetalView: MTKView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+        if let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor,
+           let metalLayer = layer as? CAMetalLayer {
+            metalLayer.contentsScale = scale
+        }
         if let obs = resignKeyObserver {
             NotificationCenter.default.removeObserver(obs)
             resignKeyObserver = nil

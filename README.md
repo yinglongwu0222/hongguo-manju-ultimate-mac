@@ -1,22 +1,22 @@
 <div align="center">
 
-<img src="./assets/banner.svg" alt="红果漫剧 macOS 终极客户端" width="100%" />
+<img src="./assets/banner.svg" alt="红果漫剧 Mac 原生客户端" width="100%" />
 
 <br />
 
-# 红果漫剧 · macOS 终极客户端（Apple Silicon 专版）
+# 红果漫剧 Mac 原生客户端（M 芯片终极版）
 
-**把官方原版红果漫剧，变成专为 M 芯片 Mac 打造的原生级大屏追剧神器。**
+**把官方原版红果漫剧，变成专为 M 芯片苹果电脑打造的真 1080P/2K 超清大屏追剧神器。**
 
-单一原生窗口一键直达 · ProMotion 120Hz 零拷贝 Metal 直出 · CAS 动漫超清锐化 · YouTube `-14 LUFS` 响度校准 · 真 macOS 全屏与选集零裁切 · 退出重开永久保登录
+单一原生窗口一键直达 · 真 1080P/2K 零拷贝超清锐化 · 广播级零电流声音频引擎 · 真全屏与选集零裁切 · 退出重开永久保登录
 
 <br />
 
-[![下载 macOS 安装包](https://img.shields.io/badge/⚡_下载_macOS_安装包-v3.2.0-10b981?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest)
+[![下载 Mac 安装包](https://img.shields.io/badge/⚡_下载_Mac_安装包-v3.3.0-10b981?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest)
 &nbsp;
 [![开源非商用协议](https://img.shields.io/badge/协议-免费开源_·_禁止商用-f59e0b?style=for-the-badge)](#-开源协议与非商用声明)
 &nbsp;
-[![零依赖纯原生](https://img.shields.io/badge/架构-零依赖_SwiftUI_+_Metal_+_gRPC-38bdf8?style=for-the-badge)](#-技术架构全景)
+[![零依赖纯原生](https://img.shields.io/badge/架构-纯原生_SwiftUI_+_Metal_+_gRPC-38bdf8?style=for-the-badge)](#-技术架构全景)
 
 <br />
 
@@ -41,13 +41,13 @@
 - **全屏四面黑框 + 音量不对劲**：竖屏看不到「全屏观看」键、横屏全屏四面黑框或把选集第 4 列切掉、系统音量相同的情况下声音不是小得听不清就是炸耳；
 - **逆向第三方客户端随时失效**：靠破解私有接口做的工具既无法登录同步官方个人账号与追剧进度，官方一改接口签名就全挂。
 
-**红果漫剧 macOS 终极客户端（v3.2.0）** 彻底换掉传统思路：**100% 跑红果官方原版 ARM64 内核（永不失效、真账号同步），外层用零第三方依赖的纯原生 Swift + Apple Metal + gRPC 从零重构**，把所有安卓与模拟器的存在感全部抹平，给你一台打开即看的 Mac 专属漫剧影院。
+**红果漫剧 Mac 原生客户端（v3.3.0）** 彻底换掉传统思路：**100% 跑红果官方原版 ARM64 内核（永不失效、真账号同步），外层用零第三方依赖的纯原生 Swift + Apple Metal + gRPC 从零重构**，把所有安卓与模拟器的存在感全部抹平，给你一台打开即看的 Mac 专属漫剧影院。
 
-| 对比维度 | 普通安卓模拟器 + 投屏 | 第三方逆向接口壳子 | ⚡ 本客户端（红果漫剧 macOS 终极版 v3.2） |
+| 对比维度 | 普通安卓模拟器 + 投屏 | 第三方逆向接口壳子 | ⚡ 本客户端（红果漫剧 Mac 原生版 v3.3） |
 | :--- | :--- | :--- | :--- |
 | **启动与交互步骤** | 开模拟器 → 进桌面 → 点 App → 开投屏 | 需频繁换源/修接口 | **双击图标单一原生窗口直达红果，点红叉 0.1 秒秒开待机** |
-| **画质与帧率** | H.264 CPU 软编发糊（~25 FPS） | 依赖解析源清晰度 | **统一内存零拷贝 Metal `RGBA8888` + ProMotion 120Hz + CAS 动漫锐化** |
-| **声音响度与延迟** | 默认 5/15 极小声或 `AudioRecord` 延迟 | 原生播放 | **直采虚拟声卡 48kHz PCM + 精确对齐 YouTube `-14 LUFS` 标准响度** |
+| **画质与清晰度** | H.264 软编发糊 / 900P 拉伸模糊 | 依赖解析源清晰度 | **默认真 1080P（可选 2K）零拷贝直出 + Catmull-Rom 超清放大 + CAS 动漫锐化** |
+| **声音纯净度与响度** | 极小声 / 时钟漂移丢包导致偶发电流声断音 | 原生播放 | **广播级连续环形缓冲 + 自适应时钟锁频（彻底零电流声）+ 对齐 YouTube 标准响度** |
 | **横屏全屏与选集** | 四面黑框 / 窗口无法真全屏 | 易缺弹幕/选集 | **点剧内「全屏观看」自动进 macOS 原生全屏，选集 4 列完整不裁切** |
 | **防误退与纯净度** | 连按返回退到谷歌搜索桌面、弹窗不断 | 广告接口报错 | **纯净无谷歌 AOSP 14 + 弹窗感知智能 `Esc` + 前台锁死，永不跳出红果** |
 | **账号登录持久化** | 快照损坏容易掉登录 | 无法真登官方账号 | **`⌘Q` 及关机/合盖自动 `sync` 落盘 `/data`，账号与追剧进度永久保留** |
@@ -61,8 +61,8 @@
 flowchart LR
     A["红果漫剧官方原版 APK<br/>(Pure AOSP 14 ARM64 · 全量 speed 编译)"] --> B["无头 ARM64 引擎<br/>caffeinate 防 App Nap · 8核满血"]
     B -- "gRPC MMAP RGBA8888<br/>(零 H.264 压缩)" --> C["Apple Silicon 统一内存<br/>MTLBuffer(bytesNoCopy) 0ms 拷帧"]
-    C --> D["Metal 片元着色器<br/>ProMotion 120Hz 锁帧 + CAS 动漫锐化"]
-    B -- "gRPC streamAudio<br/>48kHz 立体声 PCM" --> E["AVAudioEngine<br/>YouTube -14 LUFS 校准 + AirPods 自恢复"]
+    C --> D["Metal 片元着色器<br/>Catmull-Rom 超清放大 + CAS 动漫锐化 + 120Hz"]
+    B -- "gRPC streamAudio<br/>48kHz 立体声 PCM" --> E["AVAudioSourceNode 连续环形缓冲<br/>自适应时钟同步零电流声 + AirPods 自恢复"]
     F["触控板 1:1 锁轴滑切 / 鼠标 / 媒体键"] -- "gRPC streamInputEvent<br/>内核多点触控 0.1ms" --> B
     D --> G["单一原生 macOS 剧场窗口<br/>真原生全屏 · 0.1s 待机 · 落盘保登录"]
     E --> G
@@ -72,18 +72,17 @@ flowchart LR
 
 ## 🧠 核心能力一览
 
-### 1. 🚀 真·Apple Silicon 统一内存零拷贝 Metal 渲染
-- **彻底告别 H.264 压缩模糊**：直接通过本地 gRPC 共享显存（`ImageTransport.MMAP`）拿未压缩 `RGBA8888` 原画像素，用 `device.makeBuffer(bytesNoCopy:)` 零拷贝绑定为 Metal 纹理，GPU 直接从统一内存采样，**0.00ms CPU 拷帧**（客户端壳体仅占约 `3% CPU / 70 MB` 内存）。
-- **ProMotion 120Hz 硬件锁帧**：直连 MacBook Pro 120Hz `CVDisplayLink` 精准排帧，画面静止时自动跳过绘制（0% GPU 浪费）。
-- **实时 Metal CAS 动漫超清锐化**：片元着色器内置 5-tap **AMD FidelityFX CAS**（对比度自适应锐化，耗时 `< 0.1ms` GPU、零白边光晕），让 900P/720P 漫剧人物线条与字幕锐利度媲美原画超清，设置页可实时开关与调节强度。
-- **防 App Nap 降频 + 全量机器码预编译**：底层由 `/usr/bin/caffeinate -i -m -s` 护航，彻底杜绝 macOS 45 秒后对后台无头引擎降频；红果 APK 自动执行 `cmd package compile -m speed` 全量 ARM64 机器码编译。
+### 1. 🚀 真 1080P / 2K 统一内存零拷贝渲染 + 视网膜级超清锐化
+- **默认真 1080P 原画（可选 2K 视网膜档位）**：内置 `1080×2160 @ 420dpi`（横屏精确 1:1 匹配红果 `1920×1080` 原画，绝不再降采样发糊），追求极致清晰度还可在设置页一键切换 **`2K 1260×2520 @ 490dpi`** 媲美手机 OLED 锐度。
+- **彻底告别 H.264 压缩与双线性拉伸模糊**：通过本地共享显存（`MMAP`）直接拿未压缩 `RGBA8888` 原画像素，`MTLBuffer(bytesNoCopy:)` 零拷贝直绑显卡（壳体仅占约 `3% CPU / 70 MB` 内存）；Metal 片元着色器内置 **9-fetch Catmull-Rom 三次超清放大（带局部防振铃钳位，字幕零黑边光晕） + AMD FidelityFX CAS 对比度自适应动漫锐化**，在 MacBook Pro 视网膜大屏上人物线条与弹幕字幕根根分明。
+- **ProMotion 120Hz 硬件锁帧 + 防 App Nap 降频**：直连 120Hz `CVDisplayLink` 精准排帧（静止画面 0% GPU 浪费）；底层由 `/usr/bin/caffeinate -i -m -s` 护航杜绝后台降频，红果 APK 自动执行全量 ARM64 机器码编译。
 
-### 2. 🔊 YouTube `-14 LUFS` 标准响度校准 + AirPods 无感切换
-- 彻底根治安卓默认媒体音量 `5/15`（仅 `-44.5 dBFS`）极小声的问题：启动自动将内核音量锁定满格 `15/15` 保留完整 16-bit 动态范围，再在客户端精确校准至 **`-14.4 dBFS`**，**相同 macOS 系统音量下与 YouTube / B 站完全一致**。
-- 直采虚拟声卡 48kHz 立体声 PCM（绕开 `AudioRecord` 捕获限制），支持设置页 **`50%–180%` 实时滑动增益**（带 `tanh` 柔限幅防破音），并监听音频路由变化，插拔耳机或切换 **AirPods** 时自动无感续播不断音。
+### 2. 🔊 广播级零电流声音频引擎 + 主流视频标准响度校准
+- **彻底根治偶发电流声与断断续续**：底层抛弃传统逐包投递模式，重构为实时 **`AVAudioSourceNode` + `32,768` 帧无分配连续环形缓冲**；内置 `60ms` 抖动缓冲池与 **低通平滑自适应时钟锁频**，自动无感吸收底层虚拟声卡 `48,128 Hz` 与 macOS `48,000 Hz` 之间 `+0.27%` 的时钟漂移——**零丢包、零爆音、零电流声**，配合 `1.3ms` 平滑淡入淡出包络彻底杜绝任何咔哒声。
+- **同系统音量对齐 YouTube / B 站**：自动将内核媒体音量锁定满格 `15/15` 保留完整动态范围，再精确校准至 **`-14.4 dBFS`**，支持设置页 **`50%–180%` 实时平滑增益**（带柔限幅防破音）与 **AirPods / 蓝牙耳机无感切换续播**。
 
 ### 3. 🎬 真·macOS 原生全屏 & 选集零裁切不卡死
-- 三档 18:9 分辨率（`900×1800` 高帧推荐 / `1080×2160` 无损原画 / `720×1440` 60FPS 极速）全部完整保留竖屏视频下方的 **「全屏观看」** 原生按钮。
+- 四档 18:9 分辨率（`2K 1260×2520` / `真 1080P 1080×2160` 默认 / `900P 900×1800` / `720P 720×1440`）全部完整保留竖屏视频下方的 **「全屏观看」** 原生按钮。
 - 点击「全屏观看」自动旋转并切入 **macOS 原生独立全屏空间**；默认完整显示 18:9 横屏界面（**右侧选集 4 列与弹幕零裁切**），按 **`⌘E`** 可在「完整显示 / 16:9 影院放大 / 铺满 16:10 整屏」间一键循环。
 - **防粘指与锁轴滑切**：鼠标拖出窗口外松手、触控板进入系统惯性或 250ms 空闲时强制安全抬指，配合触控板横/竖自动锁轴，彻底杜绝选集抽屉卡死或误触切剧；全屏 2 秒无操作自动隐藏鼠标指针（同 Apple TV / IINA）。
 
@@ -102,7 +101,7 @@ flowchart LR
 - **包管理器**：已安装 [Homebrew](https://brew.sh/)（首次打开 App 时会自动为你补齐 OpenJDK 17、Android Platform-Tools、Emulator 与 Pure AOSP 14 ARM64 镜像，无需安装庞大的 Android Studio）
 
 ### 方式一：直接下载 DMG 安装包（推荐 · 零基础最省心）
-1. 前往 **[Releases 最新版本页面](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest)** 下载 `HongguoManjuMac-3.2.0-arm64.dmg`；
+1. 前往 **[Releases 最新版本页面](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest)** 下载 `HongguoManjuMac-3.3.0-arm64.dmg`；
 2. 双击打开 `.dmg`，将 **「红果漫剧」** 拖入 **「应用程序（Applications）」**；
 3. 由于个人开源版未购买苹果年费开发者证书，首次打开如提示“无法验证开发者 / 已损坏”，在「终端」执行一行放行命令即可：
    ```bash
@@ -179,9 +178,9 @@ xattr -cr /Applications/红果漫剧.app
 <summary><strong>5. 想要更清晰或更高帧率怎么切换？</strong></summary>
 
 点右上角 ⚙ →「画质与音量」→「无损渲染档位」：
-- **900P（默认推荐）**：配合 Metal CAS 动漫锐化，清晰度极高且帧率稳健；
-- **1080P 无损原画**：外接 4K 大屏追求极限文字锐度时推荐；
-- **720P 极速**：追求 60 FPS 满帧极致丝滑或低功耗续航时推荐。
+- **真 1080P 原画（默认推荐，`1080×2160`）**：横屏精确 1:1 匹配红果 1080P 视频流，配合 Catmull-Rom 超清放大与 CAS 动漫锐化，清晰度大幅跃升；
+- **2K 超清视网膜（`1260×2520`）**：外接 4K 大屏或追求媲美手机 OLED 极致锐利文字/线条时推荐；
+- **900P 高帧均衡 / 720P 极速**：追求轻载续航或满帧极致省电时可选。
 </details>
 
 ---

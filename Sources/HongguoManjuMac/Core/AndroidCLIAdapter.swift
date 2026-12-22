@@ -621,6 +621,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     func applyGuestPerformanceTweaks(serial: String) async {
         guard let adb = findADB() else { return }
         let script = """
+        wm size reset >/dev/null 2>&1 || true
+        wm density reset >/dev/null 2>&1 || true
         settings put secure immersive_mode_confirmations confirmed
         settings put global window_animation_scale 0.5
         settings put global transition_animation_scale 0.5

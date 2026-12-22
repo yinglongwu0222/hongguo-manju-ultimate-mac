@@ -15,6 +15,7 @@ struct RuntimeConfig: Codable, Equatable {
 
     /// All 3 presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos.
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
+        case uhd189 = "1260x2520"
         case fhd189 = "1080x2160"
         case hdPlus189 = "900x1800"
         case fast189 = "720x1440"
@@ -22,6 +23,7 @@ struct RuntimeConfig: Codable, Equatable {
         var id: String { rawValue }
         var width: Int {
             switch self {
+            case .uhd189: return 1260
             case .fhd189: return 1080
             case .hdPlus189: return 900
             case .fast189: return 720
@@ -29,6 +31,7 @@ struct RuntimeConfig: Codable, Equatable {
         }
         var height: Int {
             switch self {
+            case .uhd189: return 2520
             case .fhd189: return 2160
             case .hdPlus189: return 1800
             case .fast189: return 1440
@@ -36,6 +39,7 @@ struct RuntimeConfig: Codable, Equatable {
         }
         var density: Int {
             switch self {
+            case .uhd189: return 490
             case .fhd189: return 420
             case .hdPlus189: return 350
             case .fast189: return 280
@@ -43,9 +47,10 @@ struct RuntimeConfig: Codable, Equatable {
         }
         var title: String {
             switch self {
-            case .fhd189: return "无损原画 1080P（1080×2160 · 极致清晰）"
-            case .hdPlus189: return "高帧丝滑 900P（900×1800 · 清晰与帧率均衡推荐）"
-            case .fast189: return "满帧 60FPS 极速（720×1440 · 极致丝滑）"
+            case .uhd189: return "2K 超清视网膜（1260×2520 · 媲美手机 OLED 极致锐利）"
+            case .fhd189: return "真 1080P 原画（1080×2160 · 1:1 匹配红果 1080P 推荐）"
+            case .hdPlus189: return "高帧均衡 900P（900×1800 · 更流畅）"
+            case .fast189: return "满帧 60FPS 极速（720×1440 · 极致省电流畅）"
             }
         }
     }
@@ -88,11 +93,13 @@ struct RuntimeConfig: Codable, Equatable {
         return max(4, min(8, total - 2))
     }
 
-    var resolution: ResolutionPreset = .hdPlus189
+    /// True 1080×2160 @ 420dpi ensures Hongguo's 1080P video stream renders 1:1 native 1920×1080 in landscape
+    /// without downscaling to 900P, paired with Catmull-Rom Bicubic + CAS sharpening for Retina crispness!
+    var resolution: ResolutionPreset = .fhd189
     var enableAudio: Bool = true
     var volumeBoost: Double = 1.0 // 1.0 = YouTube -14 LUFS standard loudness
     var enableCasSharpening: Bool = true
-    var casStrength: Double = 0.45
+    var casStrength: Double = 0.65
     var cpuCores: Int = RuntimeConfig.recommendedCores
     var ramMB: Int = 6144
     var gpuMode: String = "host"
@@ -105,11 +112,11 @@ struct RuntimeConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        resolution = try c.decodeIfPresent(ResolutionPreset.self, forKey: .resolution) ?? .hdPlus189
+        resolution = try c.decodeIfPresent(ResolutionPreset.self, forKey: .resolution) ?? .fhd189
         enableAudio = try c.decodeIfPresent(Bool.self, forKey: .enableAudio) ?? true
         volumeBoost = try c.decodeIfPresent(Double.self, forKey: .volumeBoost) ?? 1.0
         enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
-        casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.45
+        casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.65
         cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? RuntimeConfig.recommendedCores
         ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 6144
         gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
