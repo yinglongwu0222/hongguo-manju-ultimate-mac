@@ -1,8 +1,8 @@
-# 红果漫剧 macOS 原生专版（Apple Silicon 开源版 v3.1）
+# 红果漫剧 macOS 原生专版（Apple Silicon 开源版 v3.2）
 
 专为 Apple Silicon（M1 / M2 / M3 / M4）Mac 打造的**单一原生窗口「红果漫剧（`com.kylin.read`）」ProMotion 120Hz 零拷贝 Metal 客户端**。
 
-## 核心特性（v3.1 ProMotion 零拷贝 + CAS 动漫锐化 + YouTube 响度校准）
+## 核心特性（v3.2 ProMotion 零拷贝 + CAS 动漫锐化 + YouTube 响度校准）
 
 - **ProMotion 120Hz 硬件 VSync 锁帧 + 统一内存零拷贝 Metal 渲染**：
   - `MTLBuffer(bytesNoCopy:)` 零拷贝直绑共享显存，配合 120Hz ProMotion DisplayLink 精准排帧（静止画面 0% GPU 功耗）；
