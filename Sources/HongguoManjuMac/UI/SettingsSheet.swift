@@ -22,8 +22,8 @@ struct SettingsSheet: View {
             .padding(.vertical, 14)
 
             Picker("", selection: $selectedTab) {
-                Text("无损画质与全屏").tag(0)
-                Text("账户与更新").tag(1)
+                Text("画质与音量").tag(0)
+                Text("账户与性能").tag(1)
                 Text("运行日志").tag(2)
             }
             .pickerStyle(.segmented)
@@ -40,26 +40,45 @@ struct SettingsSheet: View {
                 logsTab
             }
         }
-        .frame(width: 490, height: 480)
+        .frame(width: 500, height: 520)
     }
 
     private var playbackTab: some View {
         Form {
-            Section("macOS 原生全屏（零四面黑框）") {
+            Section("声音与响度校准（已修复音量偏小）") {
+                Toggle("开启立体声原声直出（gRPC 声卡直采）", isOn: $controller.config.enableAudio)
+                HStack {
+                    Text("音量增益")
+                    Slider(value: $controller.config.volumeBoost, in: 0.8...1.5, step: 0.05) {
+                        Text("音量增益")
+                    }
+                    .onChange(of: controller.config.volumeBoost) { _, newVal in
+                        controller.audioClient.setVolumeGain(newVal)
+                    }
+                    Text("\(Int(controller.config.volumeBoost * 100))%")
+                        .monospacedDigit()
+                        .frame(width: 46, alignment: .trailing)
+                }
+                Button("立即校准内核音量为 100% 满格") {
+                    Task { await controller.calibrateMaxVolume() }
+                }
+            }
+
+            Section("macOS 原生全屏与窗口") {
                 Toggle("点击剧内「全屏观看」自动切入 macOS 原生全屏", isOn: $controller.config.autoFullScreenOnLandscape)
                 Toggle("横屏全屏自动裁切左右留白至真 16:9 满宽（推荐）", isOn: $controller.config.autoCropLandscapeTo169)
                 Toggle("全屏时彻底无黑边铺满 16:10 屏幕（快捷键 ⌘E）", isOn: $controller.config.fillEntireScreenInFullScreen)
                 Toggle("默认窗口置顶（摸鱼小窗）", isOn: $controller.config.alwaysOnTop)
-                Toggle("开启立体声音频", isOn: $controller.config.enableAudio)
+                Toggle("点红叉关闭窗口时后台静默待机（点击程序坞 0.1 秒秒开）", isOn: $controller.config.keepAliveInDockOnClose)
             }
 
-            Section("Direct Metal 零压缩显存画质（无 H.264 模糊）") {
-                Picker("无损渲染分辨率", selection: $controller.config.resolution) {
+            Section("Apple Silicon 零拷贝 Metal 渲染分辨率") {
+                Picker("无损渲染档位", selection: $controller.config.resolution) {
                     ForEach(RuntimeConfig.ResolutionPreset.allCases) { r in
                         Text(r.title).tag(r)
                     }
                 }
-                Text("画面通过 M 芯片共享显存（MMAP RGBA8888）零压缩直出至 Apple Metal，彻底无视频压缩模糊。")
+                Text("统一内存零拷贝直出 Metal，三档均为 18:9 比例，均完整保留剧内「全屏观看」按钮。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("应用分辨率并重启内核（保留登录态）") {
@@ -74,7 +93,7 @@ struct SettingsSheet: View {
                 LabeledContent("↑ / ↓ / 空格") { Text("上一集 / 下一集 / 暂停").foregroundStyle(.secondary) }
                 LabeledContent("Esc / 右键") { Text("智能返回（永不退回安卓桌面）").foregroundStyle(.secondary) }
                 LabeledContent("⌃⌘F / ⌘E") { Text("macOS 原生全屏 / 零黑边铺满").foregroundStyle(.secondary) }
-                LabeledContent("⌘T / ⌘V") { Text("置顶小窗 / 粘贴验证码").foregroundStyle(.secondary) }
+                LabeledContent("⌘T / ⌘V / ⌘Q") { Text("置顶小窗 / 粘贴 / 保存并退出").foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
@@ -83,7 +102,7 @@ struct SettingsSheet: View {
     private var updateAndEnvTab: some View {
         Form {
             Section("账户登录持久化（退出软件绝不掉登录）") {
-                Text("退出软件时自动同步落盘 /data 持久化镜像，账号登录态、收藏与观看进度永久保留。")
+                Text("按 ⌘Q 退出时自动执行 sync 落盘持久化 /data 镜像，下次打开 100% 保持登录状态与追剧进度。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("立即备份当前登录态与追剧数据") {
@@ -105,11 +124,11 @@ struct SettingsSheet: View {
                 }
             }
 
-            Section("M 芯片算力配额") {
+            Section("M 芯片满血算力配额（已禁用 App Nap 降频）") {
                 Picker("CPU 性能核数", selection: $controller.config.cpuCores) {
-                    Text("6 核（推荐）").tag(6)
-                    Text("8 核（满血性能）").tag(8)
-                    Text("4 核（省电）").tag(4)
+                    Text("8 核（M Pro/Max 满血推荐）").tag(8)
+                    Text("6 核（均衡）").tag(6)
+                    Text("4 核（轻载省电）").tag(4)
                 }
                 Picker("内存配额", selection: $controller.config.ramMB) {
                     Text("6 GB（推荐）").tag(6144)

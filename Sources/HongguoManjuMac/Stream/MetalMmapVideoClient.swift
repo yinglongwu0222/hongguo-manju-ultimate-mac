@@ -30,6 +30,8 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     private var stopped = false
     private var hasNotifiedFirstFrame = false
 
+    var onMmapAttached: ((UnsafeMutableRawPointer, Int) -> Void)?
+    var onMmapWillDetach: (() -> Void)?
     var onFrame: ((MmapVideoFrame) -> Void)?
     var onFirstFrame: (() -> Void)?
     var onDisconnected: ((String?) -> Void)?
@@ -76,6 +78,9 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             self.hasNotifiedFirstFrame = false
         }
 
+        // Bind Apple Silicon Unified Memory Zero-Copy MTLBuffer directly onto `mmap` pages!
+        onMmapAttached?(ptr, mmapSize)
+
         // 3. Perform cleartext HTTP/2 (h2c) handshake:
         //    - Stream 1: streamScreenshot (RGBA8888, MMAP)
         //    - Stream 3: streamInputEvent (hardware virtio_input_multi_touch in unrotated panel coordinates)
@@ -102,9 +107,36 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         }
 
         if sfd >= 0 { Darwin.shutdown(sfd, SHUT_RDWR); Darwin.close(sfd) }
+        // CRITICAL: Detach zero-copy MTLBuffer & wait for in-flight Metal GPU draw BEFORE munmap()!
+        if ptr != nil { onMmapWillDetach?() }
         if let ptr { munmap(ptr, mmapSize) }
         if mfd >= 0 { Darwin.close(mfd) }
         if !path.isEmpty { unlink(path) }
+    }
+
+    /// Injects a hardware keyboard keypress via HTTP/2 Stream 3 (`InputEvent { KeyboardEvent key_event = 1 }`).
+    /// Evdev keycodes: Back = 158, Enter = 28, Backspace = 14, MediaPause = 119, VolumeUp = 115.
+    func sendHardwareKey(evdevCode: Int) {
+        let fd = lock.withLock { stopped ? Int32(-1) : socketFD }
+        guard fd >= 0 else { return }
+
+        // KeyboardEvent { codeType = Evdev(1) (field 1), eventType = keypress(2) (field 2), keyCode = evdevCode (field 3) }
+        var kbPB = Data([0x08, 0x01, 0x10, 0x02, 0x18])
+        appendVarint(&kbPB, UInt64(evdevCode))
+
+        // InputEvent { KeyboardEvent key_event = 1 }
+        var iePB = Data([0x0A])
+        appendVarint(&iePB, UInt64(kbPB.count))
+        iePB.append(kbPB)
+
+        var grpcFrame = Data(capacity: 5 + iePB.count)
+        grpcFrame.append(0x00)
+        appendBE(&grpcFrame, UInt32(iePB.count))
+        grpcFrame.append(iePB)
+
+        var frame = Data(capacity: 9 + grpcFrame.count)
+        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: 3, payload: grpcFrame)
+        _ = sendAllLocked(fd: fd, data: frame)
     }
 
     /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 Stream 3.
@@ -292,7 +324,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             let msgBytes = buffer.subdata(in: (base + 5)..<(base + 5 + msgLen))
             buffer = Data(buffer.dropFirst(5 + msgLen))
 
-            if let parsed = parseImageProto(msgBytes), parsed.width > 0, parsed.height > 0 {
+            if !isStopped(), let parsed = parseImageProto(msgBytes), parsed.width > 0, parsed.height > 0 {
                 let byteCount = parsed.width * parsed.height * 4
                 if byteCount <= mmapSize {
                     let frame = MmapVideoFrame(

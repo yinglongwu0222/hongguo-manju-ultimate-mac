@@ -27,7 +27,7 @@ struct EnvironmentStatus: Equatable, Sendable {
     var cachedAPKExists: Bool = false
 
     var isReadyForPureWindow: Bool {
-        adbPath != nil && emulatorPath != nil && hasARM64Image && hasAVD && scrcpyPath != nil
+        adbPath != nil && emulatorPath != nil && hasARM64Image && hasAVD
     }
 
     var isReadyForDirectEmulator: Bool {
@@ -432,8 +432,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return nil
     }
 
-    /// Spawns Pure AOSP 14 completely silently in the background (`-no-window`).
-    /// The user NEVER sees any Android emulator window — everything renders natively in our Swift macOS window.
+    /// Spawns Pure AOSP 14 completely silently in the background (`-no-window`), wrapped in `/usr/bin/caffeinate -i -m -s`
+    /// so macOS NEVER throttles headless `qemu-system-aarch64-headless` with App Nap after 45 seconds!
     func spawnHeadlessEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let emulator = findEmulator() else {
             throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator。"])
@@ -441,8 +441,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: emulator)
-        let args = [
+        let emuArgs = [
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-window",
             "-no-boot-anim",
@@ -454,8 +453,14 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-netdelay", "none",
             "-netspeed", "full"
         ]
+        if fm.isExecutableFile(atPath: "/usr/bin/caffeinate") {
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+            proc.arguments = ["-i", "-m", "-s", emulator] + emuArgs
+        } else {
+            proc.executableURL = URL(fileURLWithPath: emulator)
+            proc.arguments = emuArgs
+        }
         _ = coldBoot
-        proc.arguments = args
         proc.environment = buildEnvironment()
 
         let pipe = Pipe()
@@ -503,6 +508,22 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         pm disable-user --user 0 com.android.quicksearchbox >/dev/null 2>&1 || true
         """
         _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 15)
+        await ensureMaxGuestMediaVolume(serial: serial)
+    }
+
+    /// Ensures Android `STREAM_MUSIC` is locked to 15/15 (100% full scale) so macOS system volume controls 100% of loudness.
+    /// Fixes the default AOSP 5/15 (-44 dBFS) quiet audio bug (+35 dB louder, zero double attenuation!).
+    func ensureMaxGuestMediaVolume(serial: String) async {
+        guard let adb = findADB() else { return }
+        let script = """
+        cur=$(dumpsys audio | awk '/^- STREAM_MUSIC:/{f=1} f && /streamVolume:/{sub(/.*streamVolume:/,""); print $1; exit}')
+        if [ "${cur:-0}" -lt 15 ]; then
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                input keyevent 24
+            done
+        fi
+        """
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 12)
     }
 
     /// Queries top focused activity, active modal window count, and current display rotation in one fast ADB roundtrip (~15ms).

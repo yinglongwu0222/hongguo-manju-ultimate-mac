@@ -37,12 +37,14 @@ final class ScrcpyAudioControlClient: @unchecked Sendable {
         lock.withLock { (logicalWidth, logicalHeight) }
     }
 
-    func start(cli: AndroidCLIAdapter, serial: String, enableAudio: Bool = true) async throws {
+    /// Starts `scrcpy-server` in pure CONTROL-ONLY mode (`video=false, audio=false, control=true`).
+    /// Consumes 0.0% video CPU and 0.0% audio CPU because video runs over Zero-Copy Metal MMAP and audio runs over Direct gRPC `streamAudio`!
+    func start(cli: AndroidCLIAdapter, serial: String, enableAudio: Bool = false) async throws {
         stop()
 
         guard let serverJarPath = findScrcpyServerJar(cli: cli) else {
             throw NSError(domain: "ScrcpyAudioControlClient", code: 6001, userInfo: [
-                NSLocalizedDescriptionKey: "未找到 scrcpy-server，请确认已安装 scrcpy。"
+                NSLocalizedDescriptionKey: "未找到 scrcpy-server，将使用内置 gRPC 键盘控制。"
             ])
         }
         guard let adb = cli.findADB() else {

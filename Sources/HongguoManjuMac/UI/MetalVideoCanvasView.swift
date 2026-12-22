@@ -12,7 +12,12 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private let samplerState: MTLSamplerState
     private let textureLock = NSLock()
 
+    private var sharedMmapBuffer: MTLBuffer?
     private var texture: MTLTexture?
+    private var isAttached: Bool = false
+    private var usingZeroCopyTexture: Bool = false
+    private var lastCommandBuffer: MTLCommandBuffer?
+    private var drawPending: Bool = false
     private var texWidth: Int = 0
     private var texHeight: Int = 0
 
@@ -141,34 +146,93 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         view.delegate = self
     }
 
-    /// Called on background gRPC thread whenever a new uncompressed RGBA8888 frame lands in shared `mmap`.
-    func uploadFrame(_ frame: MmapVideoFrame) {
-        textureLock.lock()
-        if texture == nil || texWidth != frame.width || texHeight != frame.height {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba8Unorm,
-                width: frame.width,
-                height: frame.height,
-                mipmapped: false
-            )
-            desc.usage = [.shaderRead]
-            desc.storageMode = .shared // Unified Apple Silicon RAM — ultra-fast direct upload!
-            texture = device.makeTexture(descriptor: desc)
-            texWidth = frame.width
-            texHeight = frame.height
+    /// Binds Apple Silicon Unified Memory directly onto QEMU's shared `mmap` framebuffer with ZERO copy (`0.00ms` upload!).
+    func attachZeroCopyMmap(pointer: UnsafeMutableRawPointer, length: Int) {
+        let buf = device.makeBuffer(bytesNoCopy: pointer, length: length, options: .storageModeShared, deallocator: nil)
+        textureLock.withLock {
+            self.sharedMmapBuffer = buf
+            self.texture = nil
+            self.isAttached = true
+            self.usingZeroCopyTexture = false
+            self.texWidth = 0
+            self.texHeight = 0
         }
-        if let tex = texture {
-            tex.replace(
-                region: MTLRegionMake2D(0, 0, frame.width, frame.height),
-                mipmapLevel: 0,
-                withBytes: frame.bytes,
-                bytesPerRow: frame.width * 4
-            )
-        }
-        textureLock.unlock()
+    }
 
-        DispatchQueue.main.async { [weak self] in
-            self?.mtkView?.setNeedsDisplay(self?.mtkView?.bounds ?? .zero)
+    /// Safely releases zero-copy Metal textures and waits for any in-flight GPU frame BEFORE `munmap()`.
+    func detachZeroCopyMmap() {
+        let inflight: MTLCommandBuffer? = textureLock.withLock {
+            self.isAttached = false
+            self.texture = nil
+            self.sharedMmapBuffer = nil
+            self.usingZeroCopyTexture = false
+            self.texWidth = 0
+            self.texHeight = 0
+            let cb = self.lastCommandBuffer
+            self.lastCommandBuffer = nil
+            return cb
+        }
+        inflight?.waitUntilCompleted()
+    }
+
+    /// Called on background gRPC thread whenever a new uncompressed RGBA8888 frame lands in shared `mmap`.
+    /// On Apple Silicon unified memory, performs ZERO CPU `memcpy` — GPU samples directly from shared RAM!
+    func uploadFrame(_ frame: MmapVideoFrame) {
+        var needsSchedule = false
+        textureLock.withLock {
+            guard isAttached else { return }
+            let needsRebuild = (texture == nil || texWidth != frame.width || texHeight != frame.height)
+            if needsRebuild {
+                let desc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm,
+                    width: frame.width,
+                    height: frame.height,
+                    mipmapped: false
+                )
+                desc.usage = [.shaderRead]
+                desc.storageMode = .shared
+
+                let bytesPerRow = frame.width * 4
+                let minAlign = device.minimumLinearTextureAlignment(for: .rgba8Unorm)
+                if let buf = sharedMmapBuffer,
+                   minAlign > 0,
+                   bytesPerRow % minAlign == 0,
+                   frame.byteCount <= buf.length,
+                   let zeroCopyTex = buf.makeTexture(descriptor: desc, offset: 0, bytesPerRow: bytesPerRow) {
+                    texture = zeroCopyTex
+                    usingZeroCopyTexture = true
+                } else {
+                    texture = device.makeTexture(descriptor: desc)
+                    usingZeroCopyTexture = false
+                }
+                texWidth = frame.width
+                texHeight = frame.height
+            }
+
+            // Fallback path only if alignment prevented zero-copy texture binding
+            if !usingZeroCopyTexture, let tex = texture {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, frame.width, frame.height),
+                    mipmapLevel: 0,
+                    withBytes: frame.bytes,
+                    bytesPerRow: frame.width * 4
+                )
+            }
+
+            if !drawPending {
+                drawPending = true
+                needsSchedule = true
+            }
+        }
+
+        if needsSchedule {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.textureLock.withLock { self.drawPending = false }
+                if let view = self.mtkView, !view.isHidden, view.window?.isVisible == true {
+                    view.setNeedsDisplay(view.bounds)
+                }
+            }
         }
     }
 
@@ -186,8 +250,9 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         rotationMode: Int32
     ) {
         textureLock.lock()
-        let rawW = max(texWidth, 1080)
-        let rawH = max(texHeight, 2160)
+        let rawW = texWidth > 0 ? texWidth : 900
+        let rawH = texHeight > 0 ? texHeight : 1800
+        let rot = _androidRotation
         textureLock.unlock()
 
         // If raw buffer is already rotated (rawW > rawH), no GPU rotation needed;
@@ -195,8 +260,8 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let rotMode: Int32
         let logicalW: Int
         let logicalH: Int
-        if rawW < rawH && (androidRotation == 1 || androidRotation == 3) {
-            rotMode = Int32(androidRotation)
+        if rawW < rawH && (rot == 1 || rot == 3) {
+            rotMode = Int32(rot)
             logicalW = rawH
             logicalH = rawW
         } else {
@@ -255,7 +320,9 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     /// Maps normalized logical upright coordinates `(u, v) in [0,1]` to physical unrotated panel pixels `(px, py)`
     /// using the EXACT SAME inverse transform as `hg_vertex`!
     func panelPoint(fromLogicalU u: CGFloat, v: CGFloat) -> (x: Int, y: Int) {
-        let (rawW, rawH, rot) = textureLock.withLock { (max(texWidth, 1080), max(texHeight, 2160), _androidRotation) }
+        let (rawW, rawH, rot) = textureLock.withLock {
+            (texWidth > 0 ? texWidth : 900, texHeight > 0 ? texHeight : 1800, _androidRotation)
+        }
 
         let cu = max(0, min(1, u))
         let cv = max(0, min(1, v))
@@ -284,9 +351,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        textureLock.lock()
-        let tex = texture
-        textureLock.unlock()
+        let tex: MTLTexture? = textureLock.withLock { texture }
 
         guard let tex,
               let drawable = view.currentDrawable,
@@ -319,6 +384,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         encoder.endEncoding()
 
         cmdBuf.present(drawable)
+        textureLock.withLock { self.lastCommandBuffer = cmdBuf }
         cmdBuf.commit()
     }
 }

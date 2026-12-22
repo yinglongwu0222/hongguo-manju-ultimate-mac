@@ -1,15 +1,36 @@
 import AppKit
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var controller: HongguoController?
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let controller else { return true }
+        if controller.config.keepAliveInDockOnClose {
+            Task { @MainActor in
+                controller.enterStandby()
+            }
+            return false
+        }
+        return true
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let controller {
+            Task { @MainActor in
+                controller.wakeFromStandby()
+            }
+        }
+        return true
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         controller?.synchronousShutdownForTermination()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        guard let controller else { return true }
+        return !controller.config.keepAliveInDockOnClose
     }
 }
 
@@ -20,7 +41,7 @@ struct HongguoManjuApp: App {
 
     var body: some Scene {
         WindowGroup("红果漫剧") {
-            TheaterWindowView(controller: controller)
+            TheaterWindowView(controller: controller, windowDelegate: appDelegate)
                 .onAppear {
                     appDelegate.controller = controller
                 }
@@ -43,6 +64,9 @@ struct HongguoManjuApp: App {
                 Button("强制旋转屏幕") { controller.toggleRotate() }
                     .keyboardShortcut("r", modifiers: [.command])
                 Divider()
+                Button("校准满格音量（100%）") {
+                    Task { await controller.calibrateMaxVolume() }
+                }
                 Button("从官网检查更新红果") {
                     Task { await controller.checkAndUpdateFromOfficialSite() }
                 }

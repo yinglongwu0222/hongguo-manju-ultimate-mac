@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// Single native macOS theater window backed by Zero-Copy Apple Metal (`MTKView`).
 struct TheaterWindowView: View {
     @ObservedObject var controller: HongguoController
+    var windowDelegate: NSWindowDelegate? = nil
     @State private var showSettings = false
     @State private var showHoverBar = false
     @State private var isDropTargeted = false
@@ -81,7 +82,7 @@ struct TheaterWindowView: View {
         }
         .frame(minWidth: 360, idealWidth: 430, minHeight: 540, idealHeight: 860)
         .background(WindowAccessor { win in
-            controller.attachMainWindow(win)
+            controller.attachMainWindow(win, delegate: windowDelegate)
         })
         .onAppear {
             controller.startAutomaticallyIfNeeded()

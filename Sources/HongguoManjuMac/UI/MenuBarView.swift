@@ -14,8 +14,7 @@ struct MenuBarView: View {
             }
             Divider()
             Button("显示红果窗口") {
-                NSApp.activate(ignoringOtherApps: true)
-                controller.mainWindow?.makeKeyAndOrderFront(nil)
+                controller.wakeFromStandby()
             }
             Button(controller.isWindowFullScreen ? "退出 macOS 全屏" : "进入 macOS 原生全屏") {
                 controller.toggleNativeFullScreen()

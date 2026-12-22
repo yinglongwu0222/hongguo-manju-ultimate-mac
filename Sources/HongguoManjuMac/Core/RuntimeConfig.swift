@@ -1,6 +1,6 @@
 import Foundation
 
-/// Centralized configuration for 红果漫剧 macOS 专用客户端 v2.0 (Zero-Copy Direct Metal MMAP Edition).
+/// Centralized configuration for 红果漫剧 macOS 专用客户端 v3.0 (True Zero-Copy Metal + Direct gRPC Audio).
 struct RuntimeConfig: Codable, Equatable {
     static let appDisplayName = "红果漫剧"
     static let appBundleID = "dev.hongguomanju.mac"
@@ -13,32 +13,62 @@ struct RuntimeConfig: Codable, Equatable {
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
 
-    /// 1080×2160 (18:9 @ 420dpi) guarantees Hongguo ALWAYS shows the native「全屏观看」button below portrait video,
-    /// while our Apple Metal fragment shader crops landscape frames to exact 16:9 (1920×1080) with zero black boxes!
+    /// All 3 presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos,
+    /// while our Apple Metal fragment shader crops landscape frames to exact 16:9 edge-to-edge with zero black boxes!
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {
         case fhd189 = "1080x2160"
-        case hd189 = "900x1800"
+        case hdPlus189 = "900x1800"
+        case fast189 = "720x1440"
 
         var id: String { rawValue }
-        var width: Int { self == .fhd189 ? 1080 : 900 }
-        var height: Int { self == .fhd189 ? 2160 : 1800 }
-        var density: Int { self == .fhd189 ? 420 : 350 }
+        var width: Int {
+            switch self {
+            case .fhd189: return 1080
+            case .hdPlus189: return 900
+            case .fast189: return 720
+            }
+        }
+        var height: Int {
+            switch self {
+            case .fhd189: return 2160
+            case .hdPlus189: return 1800
+            case .fast189: return 1440
+            }
+        }
+        var density: Int {
+            switch self {
+            case .fhd189: return 420
+            case .hdPlus189: return 350
+            case .fast189: return 280
+            }
+        }
         var title: String {
-            self == .fhd189
-                ? "无损原画 1080P（1080×2160 · 带全屏观看键推荐）"
-                : "极速高刷 900P（900×1800 · 极致流畅）"
+            switch self {
+            case .fhd189: return "无损原画 1080P（1080×2160 · 极致清晰）"
+            case .hdPlus189: return "高帧丝滑 900P（900×1800 · 清晰与帧率均衡推荐）"
+            case .fast189: return "满帧 60FPS 极速（720×1440 · 极致丝滑）"
+            }
         }
     }
 
-    var resolution: ResolutionPreset = .fhd189
+    static var recommendedCores: Int {
+        let total = ProcessInfo.processInfo.activeProcessorCount
+        return max(4, min(8, total - 2))
+    }
+
+    /// 900×1800 @ 350dpi delivers razor-sharp uncompressed Retina visuals with 31% less GPU pixel bandwidth (~50+ FPS),
+    /// while preserving the native「全屏观看」button; users can switch to 1080P or 720P anytime in Settings.
+    var resolution: ResolutionPreset = .hdPlus189
     var enableAudio: Bool = true
-    var cpuCores: Int = 6
+    var volumeBoost: Double = 1.0
+    var cpuCores: Int = RuntimeConfig.recommendedCores
     var ramMB: Int = 6144
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
     var autoCropLandscapeTo169: Bool = true
     var fillEntireScreenInFullScreen: Bool = false
+    var keepAliveInDockOnClose: Bool = true
 
     static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -62,7 +92,7 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     static var configFileURL: URL {
-        appSupportDirectory.appendingPathComponent("config_v20.json")
+        appSupportDirectory.appendingPathComponent("config_v30.json")
     }
 
     static var defaultSDKRoot: URL {

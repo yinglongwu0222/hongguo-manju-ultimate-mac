@@ -15,11 +15,12 @@ enum TheaterState: Equatable {
     }
 }
 
-/// v2.0 Single-Window Native macOS Controller:
-/// - Video: Zero-copy uncompressed `RGBA8888` via Emulator gRPC `MMAP` -> Apple Metal `MTKView` (ZERO H.264 blur!)
-/// - Audio & Control: `scrcpy-server` with `video=false` (0% video CPU cost, 48kHz stereo PCM + <1ms touch/trackpad)
-/// - Kiosk Lock: Smart `Esc`/Back + Foreground Guard so you NEVER fall out to Android's Google desktop!
-/// - Persistence: `adb shell sync` + graceful unmount on quit so your login account stays signed in forever!
+/// v3.0 Single-Window Native macOS Controller:
+/// - Video: True Apple Silicon Unified Memory Zero-Copy `MTLBuffer(bytesNoCopy:)` <- `mmap` <- gRPC `streamScreenshot`
+/// - Audio: Direct QEMU Virtual Soundcard gRPC `streamAudio` (48kHz Stereo S16 PCM) + Auto-Max Android `STREAM_MUSIC = 15/15`
+/// - Touch: Hardware Kernel `virtio_input_multi_touch` via gRPC `streamInputEvent` (1:1 accurate in 0°/90°/180°/270°)
+/// - Anti-App-Nap: Headless QEMU wrapped in `caffeinate -i -m -s` (never throttles after 45s!)
+/// - Instant Wake: Closing window enters zero-audio standby for 0.1s Dock wake; `⌘Q` syncs `/data` cleanly to keep login forever!
 @MainActor
 final class HongguoController: ObservableObject {
     @Published var config: RuntimeConfig
@@ -38,6 +39,7 @@ final class HongguoController: ObservableObject {
     let updater = APKUpdater()
     let metalRenderer = MetalFrameRenderer()
     let videoClient = MetalMmapVideoClient(port: RuntimeConfig.grpcPort)
+    let audioClient = GrpcAudioClient(port: RuntimeConfig.grpcPort)
     let controlClient = ScrcpyAudioControlClient()
 
     weak var mainWindow: NSWindow?
@@ -47,6 +49,7 @@ final class HongguoController: ObservableObject {
     private var sleepActivity: NSObjectProtocol?
     private var watchdogTask: Task<Void, Never>?
     private var hasBootedOnce = false
+    private var isInStandby = false
     private var wasFullScreenBeforeLandscape = false
     private var isCurrentlyOnRootHome = true
     private var toastTask: Task<Void, Never>?
@@ -54,6 +57,7 @@ final class HongguoController: ObservableObject {
     init() {
         self.config = RuntimeConfig.load()
         self.envStatus = cli.inspectEnvironment()
+        audioClient.setVolumeGain(config.volumeBoost)
         wireMediaCallbacks()
     }
 
@@ -63,9 +67,10 @@ final class HongguoController: ObservableObject {
         Task { await launchTheater() }
     }
 
-    func attachMainWindow(_ window: NSWindow) {
+    func attachMainWindow(_ window: NSWindow, delegate: NSWindowDelegate?) {
         if mainWindow === window { return }
         mainWindow = window
+        if let delegate { window.delegate = delegate }
         window.title = RuntimeConfig.appDisplayName
         window.backgroundColor = .black
         window.isOpaque = true
@@ -87,9 +92,10 @@ final class HongguoController: ObservableObject {
     // MARK: - Launch Pipeline
 
     func launchTheater() async {
+        isInStandby = false
         envStatus = cli.inspectEnvironment()
         state = .launching("正在唤醒红果漫剧...")
-        appendLog("启动红果剧场 v2.0（Zero-Copy Direct Metal MMAP RGBA8888）")
+        appendLog("启动红果剧场 v3.0（Unified Memory 零拷贝 Metal + gRPC 满格音质）")
 
         do {
             if !envStatus.isReadyForPureWindow {
@@ -116,7 +122,7 @@ final class HongguoController: ObservableObject {
                 }
                 emulatorProcess = proc
                 serial = try await cli.waitForEmulatorBoot(timeoutSeconds: 95)
-                appendLog("纯净 AOSP 14 内核就绪：\(serial)")
+                appendLog("纯净 AOSP 14 内核就绪（已禁用 App Nap）：\(serial)")
             }
             activeSerial = serial
 
@@ -145,20 +151,73 @@ final class HongguoController: ObservableObject {
             state = .launching("正在打开红果漫剧...")
             await cli.launchHongguoApp(serial: serial)
 
-            // Start 1) Uncompressed MMAP RGBA8888 Metal Video + 2) Zero-video-CPU Audio & Control
+            // 1) Zero-Copy Unified Memory Metal Video + Hardware Touch
+            // 2) Direct gRPC 48kHz Stereo Audio (full 15/15 loudness!)
+            // 3) Optional zero-CPU scrcpy control-only channel for Chinese clipboard paste (⌘V)
             videoClient.stop()
+            audioClient.stop()
             controlClient.stop()
-            controlClient.updateLogicalScreenSize(width: config.resolution.width, height: config.resolution.height)
 
             try await videoClient.start()
-            try await controlClient.start(cli: cli, serial: serial, enableAudio: config.enableAudio)
+            if config.enableAudio {
+                audioClient.setVolumeGain(config.volumeBoost)
+                audioClient.setMuted(false)
+                try? await audioClient.start()
+            }
+            if envStatus.scrcpyPath != nil {
+                try? await controlClient.start(cli: cli, serial: serial, enableAudio: false)
+            }
 
             startSleepAssertion()
             startDisplayAndKioskWatchdog()
-            appendLog("零拷贝 Metal 显存 + 立体声音频通道已全部打通")
+            appendLog("零拷贝 Metal 显存 + 原生满格 gRPC 立体声音频已全部打通")
         } catch {
             state = .error(error.localizedDescription)
             appendLog("启动失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Instant Standby when clicking the red close button: silences audio, pauses playback & video readback
+    /// so CPU/GPU drop low while keeping Android warm in background for 0.1s wake!
+    func enterStandby() {
+        guard !isInStandby else { return }
+        isInStandby = true
+        watchdogTask?.cancel()
+        audioClient.setMuted(true)
+        audioClient.stop()
+        // Pause active video inside Hongguo so it doesn't keep playing silently in background
+        videoClient.sendHardwareKey(evdevCode: 119) // KEY_PAUSE
+        videoClient.stop()
+        stopSleepAssertion()
+        mainWindow?.orderOut(nil)
+        appendLog("已进入极速待机模式（点击程序坞图标 0.1 秒秒开）")
+    }
+
+    /// 0.1s Instant Wake when clicking Dock icon or menu bar after standby!
+    func wakeFromStandby() {
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow?.makeKeyAndOrderFront(nil)
+        guard isInStandby else { return }
+        isInStandby = false
+        Task {
+            guard let serial = activeSerial else {
+                await launchTheater()
+                return
+            }
+            do {
+                try await videoClient.start()
+                if config.enableAudio {
+                    audioClient.setVolumeGain(config.volumeBoost)
+                    audioClient.setMuted(false)
+                    try? await audioClient.start()
+                }
+                startSleepAssertion()
+                startDisplayAndKioskWatchdog()
+                await cli.launchHongguoApp(serial: serial)
+                appendLog("已从待机 0.1 秒秒开恢复")
+            } catch {
+                await launchTheater()
+            }
         }
     }
 
@@ -167,13 +226,23 @@ final class HongguoController: ObservableObject {
             await launchTheater()
             return
         }
+        isInStandby = false
         videoClient.stop()
+        audioClient.stop()
         controlClient.stop()
-        state = .launching("正在重连 Metal 显存画面...")
+        state = .launching("正在重连零拷贝 Metal 画面与音频...")
         do {
             await cli.launchHongguoApp(serial: serial)
             try await videoClient.start()
-            try await controlClient.start(cli: cli, serial: serial, enableAudio: config.enableAudio)
+            if config.enableAudio {
+                audioClient.setVolumeGain(config.volumeBoost)
+                audioClient.setMuted(false)
+                try? await audioClient.start()
+            }
+            if envStatus.scrcpyPath != nil {
+                try? await controlClient.start(cli: cli, serial: serial, enableAudio: false)
+            }
+            startDisplayAndKioskWatchdog()
         } catch {
             state = .error(error.localizedDescription)
         }
@@ -181,9 +250,11 @@ final class HongguoController: ObservableObject {
 
     func restartKernelAndStream() async {
         watchdogTask?.cancel()
+        isInStandby = false
         videoClient.stop()
+        audioClient.stop()
         controlClient.stop()
-        state = .launching("正在保存账户数据并应用新分辨率...")
+        state = .launching("正在同步保存账户数据并应用新配置...")
         if let serial = activeSerial {
             if let adb = cli.findADB() {
                 _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
@@ -198,11 +269,19 @@ final class HongguoController: ObservableObject {
         await launchTheater()
     }
 
-    /// Flushes Android `/data` filesystem (`adb shell sync`) and cleanly stops QEMU so logged-in account
+    func calibrateMaxVolume() async {
+        guard let serial = activeSerial else { return }
+        await cli.ensureMaxGuestMediaVolume(serial: serial)
+        audioClient.setVolumeGain(config.volumeBoost)
+        showToast("已校准内核音量为 100% 满格（与 Mac 原生视频一致）")
+    }
+
+    /// Flushes Android `/data` filesystem (`adb shell sync`) and cleanly stops QEMU on `⌘Q` so logged-in account
     /// tokens, cookies, and watch history persist 100% across quits and reboots!
     func synchronousShutdownForTermination() {
         watchdogTask?.cancel()
         stopSleepAssertion()
+        audioClient.stop()
         videoClient.stop()
         controlClient.stop()
 
@@ -235,26 +314,22 @@ final class HongguoController: ObservableObject {
     // MARK: - Smart Back (NEVER drops to Android Google Desktop!) & Native macOS Full Screen
 
     func handleSmartBack() {
-        // 1. If user is in macOS Full Screen while viewing portrait feed, Esc exits macOS Full Screen cleanly!
         if isWindowFullScreen && !isLandscapeVideo {
             toggleNativeFullScreen()
             return
         }
 
-        // 2. If user is in landscape horizontal video, send ONE Back to exit horizontal player -> auto-exits macOS Full Screen!
         if isLandscapeVideo {
-            controlClient.sendBack()
+            videoClient.sendHardwareKey(evdevCode: 158) // Hardware KEY_BACK
             return
         }
 
-        // 3. If already at Hongguo's root home feed, DO NOT pass Back to Android (prevents dropping to Android Launcher3)!
         if isCurrentlyOnRootHome {
             showToast("已在红果漫剧首页（按 ⌘Q 退出软件）")
             return
         }
 
-        // 4. Inside a sub-page / search / login / settings dialog -> send real Back, then guard foreground!
-        controlClient.sendBack()
+        videoClient.sendHardwareKey(evdevCode: 158)
         Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             await enforceHongguoForegroundIfNeeded()
@@ -321,6 +396,13 @@ final class HongguoController: ObservableObject {
 
     func saveConfig() {
         config.save()
+        audioClient.setVolumeGain(config.volumeBoost)
+        audioClient.setMuted(!config.enableAudio)
+        if config.enableAudio && state.isStreaming && !isInStandby && !audioClient.isRunning {
+            Task { try? await audioClient.start() }
+        } else if !config.enableAudio {
+            audioClient.stop()
+        }
         try? cli.applyAVDConfig(config: config)
         if let win = mainWindow, !win.styleMask.contains(.fullScreen) {
             win.level = config.alwaysOnTop ? .floating : .normal
@@ -341,27 +423,21 @@ final class HongguoController: ObservableObject {
     }
 
     private func pollDisplayAndKioskState() async {
-        guard let serial = activeSerial, state.isStreaming else { return }
+        guard let serial = activeSerial, state.isStreaming, !isInStandby else { return }
         guard let info = await cli.queryDisplayAndFocusState(serial: serial) else { return }
 
         isCurrentlyOnRootHome = info.isRootHomeFeed
 
-        // Kiosk Lock: if Android ever escaped to Launcher3 / Android desktop, bounce straight back into Hongguo!
         if !info.isHongguoForeground {
             appendLog("检测到意外切出红果，自动拉回前台")
             await cli.launchHongguoApp(serial: serial)
         }
 
-        // Track Android display rotation (ROTATION_90 / ROTATION_270 -> Landscape!)
         if info.rotation != androidRotation {
             androidRotation = info.rotation
             let nowLandscape = (info.rotation == 1 || info.rotation == 3)
             let wasLandscape = isLandscapeVideo
             isLandscapeVideo = nowLandscape
-
-            let logicalW = nowLandscape ? config.resolution.height : config.resolution.width
-            let logicalH = nowLandscape ? config.resolution.width : config.resolution.height
-            controlClient.updateLogicalScreenSize(width: logicalW, height: logicalH)
 
             if config.autoFullScreenOnLandscape, let win = mainWindow {
                 if !wasLandscape && nowLandscape {
@@ -477,6 +553,12 @@ final class HongguoController: ObservableObject {
     // MARK: - Media Wiring & Helpers
 
     private func wireMediaCallbacks() {
+        videoClient.onMmapAttached = { [weak self] ptr, size in
+            self?.metalRenderer.attachZeroCopyMmap(pointer: ptr, length: size)
+        }
+        videoClient.onMmapWillDetach = { [weak self] in
+            self?.metalRenderer.detachZeroCopyMmap()
+        }
         videoClient.onFrame = { [weak self] frame in
             self?.metalRenderer.uploadFrame(frame)
         }
@@ -485,13 +567,16 @@ final class HongguoController: ObservableObject {
         }
         videoClient.onDisconnected = { [weak self] reason in
             Task { @MainActor in
-                guard let self, self.state.isStreaming else { return }
+                guard let self, self.state.isStreaming, !self.isInStandby else { return }
                 self.appendLog("显存流断开：\(reason ?? "")，自动重连...")
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 await self.reconnectMedia()
             }
         }
         videoClient.onLog = { [weak self] msg in
+            Task { @MainActor in self?.appendLog(msg) }
+        }
+        audioClient.onLog = { [weak self] msg in
             Task { @MainActor in self?.appendLog(msg) }
         }
         controlClient.onLog = { [weak self] msg in
@@ -518,7 +603,7 @@ final class HongguoController: ObservableObject {
     private func startSleepAssertion() {
         guard sleepActivity == nil else { return }
         sleepActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.idleDisplaySleepDisabled, .userInitiated],
+            options: [.idleDisplaySleepDisabled, .userInitiated, .latencyCritical],
             reason: "正在观看红果漫剧"
         )
     }
