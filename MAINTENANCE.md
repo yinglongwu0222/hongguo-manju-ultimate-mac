@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用于红果漫剧 Mac 客户端 v3.5.0。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
+适用于红果漫剧 Mac 客户端 v3.5.1。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
 
 ## 改动位置速查
 
@@ -12,6 +12,7 @@
 | 启动、音量、横屏或首页返回异常 | `Core/AndroidCLIAdapter.swift` | AVD 名称、设备序列号、媒体音量读回、WindowManager 的焦点和旋转字段 |
 | 主窗口关闭、待机、退出 | `HongguoManjuApp.swift`、`Core/HongguoController.swift`、`Core/EmulatorShutdown.swift` | 关闭行为偏好、AppKit 延迟退出、专用设备校验、数据同步和进程回收 |
 | 首屏、旋转、休眠和重连 | `Core/HongguoController.swift`、`UI/TheaterWindowView.swift` | 首帧显示、原生全屏通知、旧会话的回调和延迟任务、系统活动断言 |
+| Mac 原生输入法、软键盘隐藏与按键路由 | `Core/TextInputRouter.swift`、`UI/MetalVideoCanvasView.swift`、`UI/TheaterWindowView.swift`、`Core/AndroidCLIAdapter.swift` | `NSTextInputClient` 预编辑与候选词定位、ASCII 直注与非 ASCII 剪贴板粘贴、`hw.keyboard.lid=no`、`show_ime_with_hard_keyboard=0` 与 `dumpsys input_method` 焦点识别 |
 | 视频传输、键盘与触摸 | `Stream/MetalMmapVideoClient.swift`、`Stream/StreamSocket.swift` | HTTP/2 分帧、图像大小、共享映射生命周期和输入流 |
 | 横屏 1080P 快捷选择 | `Core/PlaybackQuality.swift`、`Core/HongguoController.swift` | 检查播放器焦点、归一化坐标和多个清晰度标签，避免无条件点击 |
 | 首次全屏、颜色、缩放或点按偏移 | `UI/MetalVideoCanvasView.swift` | Metal 预热、全黑帧保护、绘制队列、旋转与触控反向映射、跨屏幕缩放倍率 |
@@ -31,7 +32,7 @@
 
 ### 启动与旋转
 
-- 专用 AVD 里的 `/data/local/tmp/hongguo-display-v35` 标记用于跳过重复的显示配置。修改这些配置时一并检查标记版本。核实显示设置时要区分物理尺寸和 Android 的临时覆盖值。
+- 专用 AVD 里的 `/data/local/tmp/hongguo-display-v36` 标记用于跳过重复的显示与输入法配置（含 `show_ime_with_hard_keyboard=0` 与停用 `com.android.inputmethod.latin`）。修改这些配置时一并检查标记版本。核实显示设置时要区分物理尺寸和 Android 的临时覆盖值。
 - 通过 Android 的 MAIN 和 LAUNCHER 启动红果。窗口交接期间，`mCurrentFocus` 可能暂时为空，`mCurrentRotation` 仍有效。单独读取旋转状态，避免只因焦点丢失就重新启动红果。
 
 - 首次连接时先看 `dumpsys window displays` 的焦点，启动器和开屏页最多等待约 8 秒。遇到系统对话框立即结束焦点检查。随后仅对共享缓冲区的空白画面短暂等待，重连时跳过。点击后的前两次旋转检查同样只查显示信息，弹窗和首页判断仍用完整窗口信息。
@@ -89,10 +90,10 @@ open "dist/红果漫剧.app"
 公开发布使用项目生成的图标。先核对脚本默认版本、README 与更新日志，再构建发布包。
 
 ```bash
-PUBLIC_RELEASE=1 VERSION=3.5.0 make dmg
+PUBLIC_RELEASE=1 VERSION=3.5.1 make dmg
 codesign --verify --deep --strict "dist/红果漫剧.app"
-hdiutil verify "dist/HongguoManjuMac-3.5.0-arm64.dmg"
-shasum -a 256 "dist/HongguoManjuMac-3.5.0-arm64.dmg"
+hdiutil verify "dist/HongguoManjuMac-3.5.1-arm64.dmg"
+shasum -a 256 "dist/HongguoManjuMac-3.5.1-arm64.dmg"
 ```
 
 上述签名检查用于验证本地签名完整性，发布包未经 Apple 公证。发布前确认不包含本机缓存、账户镜像、私人图标、APK 或 Android 系统镜像。分发时遵守[非商用许可](./LICENSE)。

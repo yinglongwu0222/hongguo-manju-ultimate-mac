@@ -57,6 +57,7 @@ final class ScrcpyAudioControlClient: @unchecked Sendable {
     }
 
     var isStreamingAudio: Bool { (readySession?.audio ?? -1) >= 0 }
+    var isControlConnected: Bool { (readySession?.control ?? -1) >= 0 }
 
     deinit { stop() }
 
@@ -335,41 +336,6 @@ final class ScrcpyAudioControlClient: @unchecked Sendable {
         sendControlBytes(msg, to: session)
     }
 
-    func sendSmoothSwipe(fromYRatio: CGFloat, toYRatio: CGFloat, durationMs: Int = 125) {
-        guard let session = readySession else { return }
-        let size = currentLogicalSize()
-        let x = size.width / 2
-        let yStart = Int(CGFloat(size.height) * fromYRatio)
-        let yEnd = Int(CGFloat(size.height) * toYRatio)
-        let steps = 9
-
-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            guard let self else { return }
-            self.sendTouch(to: session, action: 0, x: x, y: yStart, pointerId: -4)
-            let stepUs = UInt32((max(0, min(durationMs, 5000)) * 1000) / steps)
-            for s in 1...steps {
-                usleep(stepUs)
-                let t = CGFloat(s) / CGFloat(steps)
-                let eased = 1.0 - (1.0 - t) * (1.0 - t)
-                let y = yStart + Int(CGFloat(yEnd - yStart) * eased)
-                self.sendTouch(to: session, action: 2, x: x, y: y, pointerId: -4)
-            }
-            self.sendTouch(to: session, action: 1, x: x, y: yEnd, pointerId: -4)
-        }
-    }
-
-    func sendTapCenter() {
-        guard let session = readySession else { return }
-        let size = currentLogicalSize()
-        let x = size.width / 2
-        let y = size.height / 2
-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            self?.sendTouch(to: session, action: 0, x: x, y: y, pointerId: -4)
-            usleep(25_000)
-            self?.sendTouch(to: session, action: 1, x: x, y: y, pointerId: -4)
-        }
-    }
-
     func sendKeycode(_ keycode: Int32, metaState: Int32 = 0) {
         var msg = Data(capacity: 28)
         for action: UInt8 in [0, 1] {
@@ -380,10 +346,6 @@ final class ScrcpyAudioControlClient: @unchecked Sendable {
             appendBE(&msg, metaState)
         }
         sendControlBytes(msg)
-    }
-
-    func sendBack() {
-        sendControlBytes(Data([4, 0, 4, 1]))
     }
 
     func sendText(_ text: String) {

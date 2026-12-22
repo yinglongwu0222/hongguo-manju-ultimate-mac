@@ -225,6 +225,7 @@ final class GrpcAudioClient: @unchecked Sendable {
             var rem = data.count
             while rem > 0 {
                 let n = Darwin.send(fd, ptr, rem, 0)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { return false }
                 ptr = ptr.advanced(by: n)
                 rem -= n
@@ -240,6 +241,7 @@ final class GrpcAudioClient: @unchecked Sendable {
             guard let base = raw.baseAddress else { return false }
             while total < count {
                 let n = Darwin.recv(fd, base.advanced(by: total), count - total, 0)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { return false }
                 total += n
             }

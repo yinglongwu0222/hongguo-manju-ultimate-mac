@@ -111,9 +111,16 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
     func stop() { lock.withLock { invalidate() } }
 
-    private func enqueueInput(_ frame: Data, on channel: StreamSocket) {
+    private func enqueueInputPayload(_ grpcFrame: Data, on channel: StreamSocket) {
         inputQueue.async { [weak self] in
-            guard let self, self.lock.withLock({ self.socket === channel }) else { return }
+            guard let self else { return }
+            let sid: UInt32? = self.lock.withLock {
+                guard self.socket === channel else { return nil }
+                return self.inputStreamId
+            }
+            guard let sid else { return }
+            var frame = Data(capacity: 9 + grpcFrame.count)
+            self.appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
             if !self.sendAllLocked(fd: channel.fd, data: frame) { channel.shutdown() }
         }
     }
@@ -121,8 +128,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
     /// Injects a hardware keyboard keypress via HTTP/2 input stream (`InputEvent { KeyboardEvent key_event = 1 }`).
     /// Evdev keycodes: Back = 158, Enter = 28, Backspace = 14, MediaPause = 119, VolumeUp = 115.
     func sendHardwareKey(evdevCode: Int) {
-        let (channel, sid) = lock.withLock { (socket, inputStreamId) }
-        guard let channel else { return }
+        guard let channel = lock.withLock({ socket }) else { return }
 
         // KeyboardEvent { codeType = Evdev(1) (field 1), eventType = keypress(2) (field 2), keyCode = evdevCode (field 3) }
         var kbPB = Data([0x08, 0x01, 0x10, 0x02, 0x18])
@@ -138,16 +144,13 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         appendBE(&grpcFrame, UInt32(iePB.count))
         grpcFrame.append(iePB)
 
-        var frame = Data(capacity: 9 + grpcFrame.count)
-        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
-        enqueueInput(frame, on: channel)
+        enqueueInputPayload(grpcFrame, on: channel)
     }
 
     /// Injects a hardware multi-touch event directly into QEMU's `virtio_input_multi_touch` via HTTP/2 input stream.
     /// Coordinates `(x, y)` are in natural (unrotated) physical panel pixels — 100% accurate in EVERY rotation (`0°/90°/180°/270°`)!
     func sendPanelTouch(x: Int, y: Int, pressure: Int, identifier: Int = 0) {
-        let (channel, sid) = lock.withLock { (socket, inputStreamId) }
-        guard let channel else { return }
+        guard let channel = lock.withLock({ socket }) else { return }
 
         let cx = max(1, x)
         let cy = max(1, y)
@@ -174,30 +177,37 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         appendBE(&grpcFrame, UInt32(iePB.count))
         grpcFrame.append(iePB)
 
-        var frame = Data(capacity: 9 + grpcFrame.count)
-        appendH2Frame(&frame, type: 0x00, flags: 0x00, streamId: sid, payload: grpcFrame)
-        enqueueInput(frame, on: channel)
+        enqueueInputPayload(grpcFrame, on: channel)
     }
 
     /// Re-opens a fresh client-streaming `streamInputEvent` HTTP/2 stream if the server ever reset the previous one.
-    private func reopenInputStream(_ channel: StreamSocket) {
-        let fd = channel.fd
-        guard let newSid = lock.withLock({ () -> UInt32? in
-            guard socket === channel else { return nil }
-            inputStreamId += 2
-            return inputStreamId
-        }) else { return }
-        var out = Data()
-        var hpack = Data()
-        hpack.append(0x83) // :method: POST
-        hpack.append(0x86) // :scheme: http
-        appendHPACKLiteral(&hpack, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamInputEvent")
-        appendHPACKLiteral(&hpack, indexedName: 1, value: "127.0.0.1:\(port)")
-        appendHPACKLiteral(&hpack, indexedName: 31, value: "application/grpc")
-        appendHPACKNewHeader(&hpack, name: "te", value: "trailers")
-        appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: newSid, payload: hpack)
-        _ = sendAllLocked(fd: fd, data: out)
-        onLog?("[MetalMmap] 触控通道已自动无感重连（stream \(newSid)）")
+    /// Serialized on `inputQueue` so `HEADERS` is always sent strictly before any `DATA` frame on `newSid`.
+    private func reopenInputStream(_ channel: StreamSocket, resetStreamId: UInt32) {
+        inputQueue.async { [weak self] in
+            guard let self else { return }
+            let nextSid: UInt32? = self.lock.withLock {
+                guard self.socket === channel, self.inputStreamId == resetStreamId else { return nil }
+                return self.inputStreamId + 2
+            }
+            guard let newSid = nextSid else { return }
+            var out = Data()
+            var hpack = Data()
+            hpack.append(0x83) // :method: POST
+            hpack.append(0x86) // :scheme: http
+            self.appendHPACKLiteral(&hpack, indexedName: 4, value: "/android.emulation.control.EmulatorController/streamInputEvent")
+            self.appendHPACKLiteral(&hpack, indexedName: 1, value: "127.0.0.1:\(self.port)")
+            self.appendHPACKLiteral(&hpack, indexedName: 31, value: "application/grpc")
+            self.appendHPACKNewHeader(&hpack, name: "te", value: "trailers")
+            self.appendH2Frame(&out, type: 0x01, flags: 0x04, streamId: newSid, payload: hpack)
+            guard self.sendAllLocked(fd: channel.fd, data: out) else {
+                channel.shutdown()
+                return
+            }
+            self.lock.withLock {
+                if self.socket === channel { self.inputStreamId = newSid }
+            }
+            self.onLog?("[MetalMmap] 触控通道已自动无感重连（stream \(newSid)）")
+        }
     }
 
     // MARK: - Minimal Cleartext HTTP/2 (h2c) Client
@@ -330,7 +340,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             case 0x03, 0x07: // RST_STREAM or GOAWAY
                 let curInputSid = lock.withLock { inputStreamId }
                 if type == 0x03 && streamId == curInputSid {
-                    reopenInputStream(channel)
+                    reopenInputStream(channel, resetStreamId: curInputSid)
                 } else if type == 0x07 || streamId == 1 {
                     onLog?("[MetalMmap] 收到流终止帧 type=\(type) stream=\(streamId)")
                 }
@@ -466,6 +476,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 var remaining = data.count
                 while remaining > 0 {
                     let sent = Darwin.send(fd, ptr, remaining, 0)
+                    if sent < 0 && errno == EINTR { continue }
                     if sent <= 0 { return false }
                     ptr = ptr.advanced(by: sent)
                     remaining -= sent
@@ -482,6 +493,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             guard let base = raw.baseAddress else { return false }
             while total < count {
                 let n = Darwin.recv(fd, base.advanced(by: total), count - total, 0)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { return false }
                 total += n
             }

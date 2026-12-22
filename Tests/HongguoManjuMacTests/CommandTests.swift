@@ -41,4 +41,41 @@ final class CommandTests: XCTestCase, @unchecked Sendable {
         let list = unrelated + "\r\n\(serial)  tcp:61050\t\(remote)\r\n"
         XCTAssertEqual(ScrcpyAudioControlClient.forwardedPort(in: list, serial: serial, remote: remote), 61050)
     }
+
+    func testExtraEnvironmentIsPassedDirectlyToChildProcess() async throws {
+        let reply = try await AndroidCLIAdapter().run(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf '%s' \"$HOMEBREW_NO_AUTO_UPDATE\""],
+            extraEnvironment: ["HOMEBREW_NO_AUTO_UPDATE": "1"],
+            timeoutSeconds: 5
+        )
+        XCTAssertTrue(reply.isSuccess)
+        XCTAssertEqual(reply.stdout, "1")
+    }
+
+    func testTimeoutForceKillsProcessIgnoringSIGTERM() async throws {
+        let start = ContinuousClock.now
+        let reply = try await AndroidCLIAdapter().run(
+            executable: "/bin/sh",
+            arguments: ["-c", "trap '' TERM; exec /bin/sleep 10"],
+            timeoutSeconds: 0.15
+        )
+        XCTAssertFalse(reply.isSuccess)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
+    }
+
+    func testTaskCancellationStopsRunningSubprocess() async throws {
+        let start = ContinuousClock.now
+        let task = Task {
+            try await AndroidCLIAdapter().run(
+                executable: "/bin/sleep",
+                arguments: ["10"],
+                timeoutSeconds: 10
+            )
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        task.cancel()
+        _ = try? await task.value
+        XCTAssertLessThan(start.duration(to: .now), .seconds(3))
+    }
 }

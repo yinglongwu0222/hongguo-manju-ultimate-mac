@@ -181,7 +181,7 @@ struct SettingsSheet: View {
             } header: {
                 heading("快捷键", "keyboard")
             } footer: {
-                Text("触控板双指滑动可滚动或切集。键盘和耳机的媒体键也能控制播放。")
+                Text("触控板双指滑动可滚动或切集，输入框支持直接使用 Mac 原生中文输入法。键盘和耳机的媒体键也能控制播放。")
             }
         }
     }

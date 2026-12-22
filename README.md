@@ -4,7 +4,7 @@
 
 # 红果漫剧 Mac 客户端
 
-**v3.5.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
+**v3.5.1 · Apple Silicon · macOS 14 及以上 · 个人非商用**
 
 [下载 Mac 安装包](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) ·
 [更新日志](./CHANGELOG.md) · [开发与维护](./MAINTENANCE.md) · [许可协议](./LICENSE)
@@ -30,7 +30,7 @@
 
 需要搭载 Apple 芯片的 Mac、macOS 14 或更高版本。首次自动配置需要 [Homebrew](https://brew.sh/)、网络连接和足够的本地磁盘空间。首次下载系统镜像需要一些时间。安装或更新红果 Android 应用后，客户端会尝试预编译常用的程序代码，可能需要几分钟。日常启动只检查编译状态。
 
-1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-3.5.0-arm64.dmg`。
+1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-3.5.1-arm64.dmg`。
 2. 升级前用 `⌘Q` 退出旧版。打开磁盘映像，把「红果漫剧」拖进「应用程序」，无需删除原有模拟器和账户数据。
 3. 从「应用程序」启动。客户端按需配置 OpenJDK 17、Android 命令行工具、ADB、Emulator、ARM64 系统镜像和 scrcpy，并从官网获取红果 APK。
 
@@ -104,7 +104,8 @@ open "dist/红果漫剧.app"
 | `⇧⌘M` | 静音或恢复原来的播放音量 |
 | `⌘,` | 打开设置，切换「播放」「窗口」「管理」「诊断」 |
 | `⌘R` | 强制旋转屏幕 |
-| `⌘V` | 向当前输入框粘贴文字 |
+| `⌘V` / Mac 原生输入法 | 粘贴文字，或直接使用 macOS 中文/表情输入法打字（已隐藏 Android 虚拟键盘） |
+| `⌘A` / `⌘X` / `⌘Z` | 在搜索框或评论输入框内全选 / 剪切 / 撤销 |
 | `⇧⌘H` | 暂停并待机，点击程序坞图标恢复 |
 | `⌘U` | 检查并更新红果 Android 应用 |
 | `⌘W` / 主窗口红色关闭按钮 | 默认保存并退出，可在「窗口」中改为待机 |

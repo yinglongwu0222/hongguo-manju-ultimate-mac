@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Swift toolchain
+        run: swift --version
+
+      - name: Run unit tests (debug)
+        run: swift test
+
+      - name: Run unit tests (release)
+        run: swift test -c release
+
+      - name: Build release app bundle and verify signature
+        run: |
+          PUBLIC_RELEASE=1 make app
+          codesign --verify --deep --strict "dist/红果漫剧.app"

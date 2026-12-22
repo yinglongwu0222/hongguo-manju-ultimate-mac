@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct CommandResult: Sendable {
@@ -27,10 +28,6 @@ struct EnvironmentStatus: Equatable, Sendable {
     var cachedAPKExists: Bool = false
 
     var isReadyForPureWindow: Bool {
-        adbPath != nil && emulatorPath != nil && hasARM64Image && hasAVD
-    }
-
-    var isReadyForDirectEmulator: Bool {
         adbPath != nil && emulatorPath != nil && hasARM64Image && hasAVD
     }
 
@@ -184,60 +181,105 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         }
     }
 
+    private final class ProcessGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+
+        func attach(_ process: Process) -> Bool {
+            lock.withLock {
+                guard !cancelled else { return false }
+                self.process = process
+                return true
+            }
+        }
+
+        func cancel() {
+            let target = lock.withLock { () -> Process? in
+                cancelled = true
+                return process
+            }
+            if let target { Self.stop(target) }
+        }
+
+        static func stop(_ process: Process) {
+            guard process.isRunning else { return }
+            let pid = process.processIdentifier
+            process.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                if process.isRunning, pid > 1 { Darwin.kill(pid, SIGKILL) }
+            }
+        }
+    }
+
     func run(
         executable: String,
         arguments: [String],
         stdinText: String? = nil,
+        extraEnvironment: [String: String] = [:],
         timeoutSeconds: TimeInterval = 120
     ) async throws -> CommandResult {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-            process.environment = buildEnvironment()
+        try Task.checkCancellation()
+        let gate = ProcessGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
+                var env = buildEnvironment()
+                for (key, value) in extraEnvironment { env[key] = value }
+                process.environment = env
 
-            let output = CommandStream()
-            let errors = CommandStream()
-            let input = stdinText.map { _ in Pipe() }
-            process.standardOutput = output.pipe
-            process.standardError = errors.pipe
-            if let input { process.standardInput = input }
-            else { process.standardInput = FileHandle.nullDevice }
+                let output = CommandStream()
+                let errors = CommandStream()
+                let input = stdinText.map { _ in Pipe() }
+                process.standardOutput = output.pipe
+                process.standardError = errors.pipe
+                if let input { process.standardInput = input }
+                else { process.standardInput = FileHandle.nullDevice }
 
-            let group = DispatchGroup()
-            let timer = DispatchSource.makeTimerSource(queue: .global())
-            timer.schedule(deadline: .now() + timeoutSeconds)
-            timer.setEventHandler {
-                if process.isRunning { process.terminate() }
-            }
-            timer.resume()
-            group.enter()
-            process.terminationHandler = { _ in
-                timer.cancel()
-                group.leave()
-            }
-            do {
-                try process.run()
-            } catch {
-                timer.cancel()
-                group.leave()
-                continuation.resume(throwing: error)
-                return
-            }
-            output.drain(in: group)
-            errors.drain(in: group)
-            if let input, let stdinText {
-                DispatchQueue.global().async {
-                    let handle = input.fileHandleForWriting
-                    try? handle.write(contentsOf: Data(stdinText.utf8))
-                    try? handle.close()
+                guard gate.attach(process) else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+
+                let group = DispatchGroup()
+                let timer = DispatchSource.makeTimerSource(queue: .global())
+                timer.schedule(deadline: .now() + timeoutSeconds)
+                timer.setEventHandler {
+                    ProcessGate.stop(process)
+                }
+                timer.resume()
+                group.enter()
+                process.terminationHandler = { _ in
+                    timer.cancel()
+                    group.leave()
+                }
+                do {
+                    try process.run()
+                } catch {
+                    timer.cancel()
+                    group.leave()
+                    continuation.resume(throwing: error)
+                    return
+                }
+                output.drain(in: group)
+                errors.drain(in: group)
+                if let input, let stdinText {
+                    DispatchQueue.global().async {
+                        let handle = input.fileHandleForWriting
+                        try? handle.write(contentsOf: Data(stdinText.utf8))
+                        try? handle.close()
+                    }
+                }
+                group.notify(queue: .global(qos: .userInitiated)) {
+                    continuation.resume(returning: CommandResult(
+                        exitCode: process.terminationStatus, stdout: output.text, stderr: errors.text
+                    ))
                 }
             }
-            group.notify(queue: .global(qos: .userInitiated)) {
-                continuation.resume(returning: CommandResult(
-                    exitCode: process.terminationStatus, stdout: output.text, stderr: errors.text
-                ))
-            }
+        } onCancel: {
+            gate.cancel()
         }
     }
 
@@ -250,7 +292,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     func bootstrapMissingTools(onLog: @escaping @Sendable (String) -> Void) async throws {
         var status = inspectEnvironment()
 
-        if status.brewPath == nil {
+        guard let brewPath = status.brewPath else {
             throw NSError(domain: "HongguoManjuMac", code: 1001, userInfo: [
                 NSLocalizedDescriptionKey: "未检测到 Homebrew，请先安装 Homebrew (https://brew.sh)。"
             ])
@@ -258,7 +300,12 @@ final class AndroidCLIAdapter: @unchecked Sendable {
 
         if status.javaHome == nil || status.scrcpyPath == nil {
             onLog("正在安装 OpenJDK 17 与 scrcpy...")
-            let res = try await runShell("HOMEBREW_NO_AUTO_UPDATE=1 yes | brew install openjdk@17 scrcpy", timeoutSeconds: 600)
+            let res = try await run(
+                executable: brewPath,
+                arguments: ["install", "openjdk@17", "scrcpy"],
+                extraEnvironment: ["HOMEBREW_NO_AUTO_UPDATE": "1"],
+                timeoutSeconds: 600
+            )
             if !res.isSuccess {
                 throw NSError(domain: "HongguoManjuMac", code: 1002, userInfo: [NSLocalizedDescriptionKey: "安装 openjdk@17 / scrcpy 失败：\n\(res.combinedOutput)"])
             }
@@ -267,7 +314,12 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         status = inspectEnvironment()
         if status.sdkManagerPath == nil && status.androidCLIPath == nil {
             onLog("正在安装 Android Command-line Tools...")
-            let res = try await runShell("HOMEBREW_NO_AUTO_UPDATE=1 yes | brew install --cask android-commandlinetools", timeoutSeconds: 300)
+            let res = try await run(
+                executable: brewPath,
+                arguments: ["install", "--cask", "android-commandlinetools"],
+                extraEnvironment: ["HOMEBREW_NO_AUTO_UPDATE": "1"],
+                timeoutSeconds: 300
+            )
             if !res.isSuccess {
                 throw NSError(domain: "HongguoManjuMac", code: 1003, userInfo: [NSLocalizedDescriptionKey: "安装 android-commandlinetools 失败：\n\(res.combinedOutput)"])
             }
@@ -347,6 +399,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "skin.dynamic": "yes",
             "showDeviceFrame": "no",
             "hw.keyboard": "yes",
+            "hw.keyboard.lid": "no",
             "hw.audioInput": "no",
             "hw.audioOutput": "yes",
             "hw.camera.back": "none",
@@ -416,7 +469,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     /// HongguoController holds the macOS activity assertion only while viewing.
-    func spawnHeadlessEmulator(config: RuntimeConfig, coldBoot: Bool = false, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
+    func spawnHeadlessEmulator(config: RuntimeConfig, onOutput: @escaping @Sendable (String) -> Void) throws -> Process {
         guard let emulator = findEmulator() else {
             throw NSError(domain: "HongguoManjuMac", code: 2001, userInfo: [NSLocalizedDescriptionKey: "未找到 Android Emulator。"])
         }
@@ -438,7 +491,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         ]
         proc.executableURL = URL(fileURLWithPath: emulator)
         proc.arguments = emuArgs
-        _ = coldBoot
         proc.environment = buildEnvironment()
 
         let pipe = Pipe()
@@ -446,7 +498,9 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         proc.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if !data.isEmpty, let text = String(data: data, encoding: .utf8) {
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+            } else if let text = String(data: data, encoding: .utf8) {
                 onOutput(text)
             }
         }
@@ -462,7 +516,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     func isAVDQemuRunning() async -> Bool {
-        let res = try? await run(executable: "/usr/bin/pgrep", arguments: ["-f", qemuProcessPattern], timeoutSeconds: 4)
+        let res = try? await run(executable: "/usr/bin/pgrep", arguments: ["-u", "\(geteuid())", "-f", qemuProcessPattern], timeoutSeconds: 4)
         return res?.exitCode == 0
     }
 
@@ -486,13 +540,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             }
         }
         if await isAVDQemuRunning() {
-            _ = try? await run(executable: "/usr/bin/pkill", arguments: ["-TERM", "-f", qemuProcessPattern], timeoutSeconds: 4)
+            _ = try? await run(executable: "/usr/bin/pkill", arguments: ["-TERM", "-u", "\(geteuid())", "-f", qemuProcessPattern], timeoutSeconds: 4)
             for _ in 0..<6 {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 if !(await isAVDQemuRunning()) { break }
             }
             if await isAVDQemuRunning() {
-                _ = try? await run(executable: "/usr/bin/pkill", arguments: ["-KILL", "-f", qemuProcessPattern], timeoutSeconds: 4)
+                _ = try? await run(executable: "/usr/bin/pkill", arguments: ["-KILL", "-u", "\(geteuid())", "-f", qemuProcessPattern], timeoutSeconds: 4)
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
         }
@@ -557,11 +611,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     func applyGuestPerformanceTweaks(serial: String) async {
         guard let adb = findADB() else { return }
         let script = """
-        marker=/data/local/tmp/hongguo-display-v35
+        marker=/data/local/tmp/hongguo-display-v36
         [ -f "$marker" ] && exit 0
         if wm size | grep -q 'Override size:'; then wm size reset || exit 1; fi
         if wm density | grep -q 'Override density:'; then wm density reset || exit 1; fi
         settings put secure immersive_mode_confirmations confirmed || exit 1
+        settings put secure show_ime_with_hard_keyboard 0 || exit 1
+        pm disable-user --user 0 com.android.inputmethod.latin >/dev/null 2>&1 || true
         settings put global window_animation_scale 0 || exit 1
         settings put global transition_animation_scale 0 || exit 1
         settings put global animator_duration_scale 0.75 || exit 1
@@ -618,12 +674,13 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         return nil
     }
 
-    /// Take one WindowManager snapshot so focus, rotation and modal windows
-    /// describe the same frame and we avoid three separate system dumps.
+    /// Take one WindowManager + InputMethod snapshot so focus, rotation, modal
+    /// windows and active text editing describe the same moment.
     struct DisplaySnapshot {
         var rotation: Int?
         var focus: (isHongguoForeground: Bool, isRootHomeFeed: Bool)?
         var isPlayerForeground = false
+        var isTextInputActive = false
     }
 
     // A display-only dump avoids enumerating every Android window, surface
@@ -649,19 +706,28 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     /// Rotation is still valid. Never use partial focus data to relaunch the app.
     func queryDisplayAndFocusState(serial: String) async -> DisplaySnapshot? {
         guard let adb = findADB() else { return nil }
-        let cmd = "dumpsys window | grep -E 'mCurrentRotation=|mCurrentFocus=|WindowStateAnimator.*com[.]kylin[.]read/'"
+        let cmd = """
+        dumpsys window | grep -E 'mCurrentRotation=|mCurrentFocus=|WindowStateAnimator.*com[.]kylin[.]read/'
+        echo '---HG-IME---'
+        dumpsys input_method | grep -E 'mInputShown=|mCurFocusedWindow=|mServedInputConnection=|mServedInputConnectionWrapper=|mCurrentEditorInfo=|mCurAttribute=|inputType=' || true
+        """
         guard let res = try? await run(executable: adb, arguments: ["-s", serial, "shell", cmd], timeoutSeconds: 2),
               res.isSuccess else { return nil }
         return Self.displaySnapshot(in: res.stdout)
     }
 
     static func displaySnapshot(in output: String) -> DisplaySnapshot {
-        if let info = displayAndFocusState(in: output) {
-            let focus = output.split(whereSeparator: \.isNewline).first { $0.contains("mCurrentFocus=") }
+        let parts = output.components(separatedBy: "---HG-IME---")
+        let windowOutput = parts[0]
+        let imeOutput = parts.count > 1 ? parts[1] : ""
+        let textActive = !imeOutput.isEmpty && TextInputRouter.isEditorActive(in: imeOutput)
+        if let info = displayAndFocusState(in: windowOutput) {
+            let focus = windowOutput.split(whereSeparator: \.isNewline).first { $0.contains("mCurrentFocus=") }
             return DisplaySnapshot(rotation: info.rotation, focus: (info.isHongguoForeground, info.isRootHomeFeed),
-                                   isPlayerForeground: focus?.contains(RuntimeConfig.androidPackageName + "/") == true)
+                                   isPlayerForeground: focus?.contains(RuntimeConfig.androidPackageName + "/") == true,
+                                   isTextInputActive: textActive)
         }
-        return DisplaySnapshot(rotation: rotation(in: output), focus: nil)
+        return DisplaySnapshot(rotation: rotation(in: windowOutput), focus: nil, isTextInputActive: textActive)
     }
 
     static func rotation(in output: String) -> Int? {
@@ -794,7 +860,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     func queryEmulatorResourceUsage() async -> (cpuPercent: Double, ramMB: Int)? {
-        guard let match = try? await run(executable: "/usr/bin/pgrep", arguments: ["-f", qemuProcessPattern], timeoutSeconds: 3),
+        guard let match = try? await run(executable: "/usr/bin/pgrep", arguments: ["-u", "\(geteuid())", "-f", qemuProcessPattern], timeoutSeconds: 3),
               let pid = match.stdout.split(whereSeparator: \.isWhitespace).first,
               let res = try? await run(executable: "/bin/ps", arguments: ["-o", "pcpu=,rss=", "-p", String(pid)], timeoutSeconds: 3),
               res.isSuccess else { return nil }

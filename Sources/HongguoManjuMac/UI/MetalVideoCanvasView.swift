@@ -869,12 +869,14 @@ struct MetalVideoCanvasView: NSViewRepresentable {
     let fillMode: Bool
     let autoCropLandscape: Bool
     let sharpenStrength: Float
+    let isTextInputActive: Bool
     let onSmartBack: () -> Void
     let onToggleFullScreen: () -> Void
     let onToggleAlwaysOnTop: () -> Void
     let onToggleFillMode: () -> Void
     let onPointerActivity: () -> Void
     let onUserInteraction: () -> Void
+    let onMarkedTextChanged: (String, CGPoint?) -> Void
 
     func makeNSView(context: Context) -> InteractiveMetalView {
         let view = InteractiveMetalView(frame: .zero, device: nil)
@@ -895,16 +897,18 @@ struct MetalVideoCanvasView: NSViewRepresentable {
         view.frameRenderer = renderer
         view.videoClient = videoClient
         view.controlClient = controlClient
+        view.updateAndroidTextInputActive(isTextInputActive)
         view.onSmartBack = onSmartBack
         view.onToggleFullScreen = onToggleFullScreen
         view.onToggleAlwaysOnTop = onToggleAlwaysOnTop
         view.onToggleFillMode = onToggleFillMode
         view.onPointerActivity = onPointerActivity
         view.onUserInteraction = onUserInteraction
+        view.onMarkedTextChanged = onMarkedTextChanged
     }
 }
 
-final class InteractiveMetalView: MTKView {
+final class InteractiveMetalView: MTKView, NSTextInputClient {
     weak var frameRenderer: MetalFrameRenderer?
     weak var videoClient: MetalMmapVideoClient?
     weak var controlClient: ScrcpyAudioControlClient?
@@ -914,9 +918,18 @@ final class InteractiveMetalView: MTKView {
     var onToggleFillMode: (() -> Void)?
     var onPointerActivity: (() -> Void)?
     var onUserInteraction: (() -> Void)?
+    var onMarkedTextChanged: ((String, CGPoint?) -> Void)?
+
+    // Serialize synthetic swipes/taps so rapid arrow/wheel presses never interleave finger #2.
+    static let syntheticTouchQueue = DispatchQueue(label: "dev.hongguomanju.touch.synthetic", qos: .userInteractive)
 
     private var isMouseDragging = false
     private var lastMousePanelPoint: (x: Int, y: Int)?
+    private var lastClickViewPoint: NSPoint?
+    private var isAndroidTextInputActive = false
+    private var lastTextCommitUptime: TimeInterval = 0
+    private var markedTextStorage = NSMutableAttributedString()
+    private var markedSelectedRange = NSRange(location: 0, length: 0)
     private var isTrackpadSwiping = false
     private var trackpadAxisLock: Int = 0 // 0 = undecided, 1 = vertical, 2 = horizontal
     private var trackpadAccumX: CGFloat = 0
@@ -943,6 +956,7 @@ final class InteractiveMetalView: MTKView {
         resizeFallback?.cancel()
         isSwitchingSpace = false
         guard let win = window else {
+            discardComposition()
             releaseAllActiveTouches()
             return
         }
@@ -960,6 +974,7 @@ final class InteractiveMetalView: MTKView {
         windowObservers.append(center.addObserver(
             forName: NSWindow.didResignKeyNotification, object: win, queue: .main
         ) { [weak self] _ in
+            self?.discardComposition()
             self?.releaseAllActiveTouches()
         })
         windowObservers.append(center.addObserver(
@@ -1097,7 +1112,7 @@ final class InteractiveMetalView: MTKView {
     func sendHardwareSwipe(fromV: CGFloat, toV: CGFloat, durationMs: Int = 115) {
         guard let renderer = frameRenderer, let videoClient else { return }
         let steps = 10
-        DispatchQueue.global(qos: .userInteractive).async {
+        Self.syntheticTouchQueue.async {
             let start = renderer.panelPoint(fromLogicalU: 0.5, v: fromV)
             videoClient.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
             let stepUs = UInt32((durationMs * 1000) / steps)
@@ -1116,7 +1131,7 @@ final class InteractiveMetalView: MTKView {
 
     func sendHardwareTap(u: CGFloat, v: CGFloat, doubleTap: Bool = false) {
         guard let renderer = frameRenderer, let videoClient else { return }
-        DispatchQueue.global(qos: .userInteractive).async {
+        Self.syntheticTouchQueue.async {
             let pt = renderer.panelPoint(fromLogicalU: u, v: v)
             let count = doubleTap ? 2 : 1
             for i in 0..<count {
@@ -1131,11 +1146,14 @@ final class InteractiveMetalView: MTKView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         onPointerActivity?()
+        discardComposition()
+        lastTextCommitUptime = 0
         // If trackpad finger #1 was still active, release it cleanly before starting mouse finger #0!
         if isTrackpadSwiping {
             releaseTrackpadFinger(applyFlingImpulse: false)
         }
         guard let pt = panelPoint(from: event.locationInWindow) else { return }
+        lastClickViewPoint = convert(event.locationInWindow, from: nil)
         isMouseDragging = true
         lastMousePanelPoint = pt
         videoClient?.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 0)
@@ -1165,6 +1183,7 @@ final class InteractiveMetalView: MTKView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        discardComposition()
         releaseAllActiveTouches()
         onSmartBack?()
     }
@@ -1287,7 +1306,7 @@ final class InteractiveMetalView: MTKView {
             let targetU = startUV.u
             let fromV: CGFloat = event.scrollingDeltaY < 0 ? 0.72 : 0.28
             let toV: CGFloat = event.scrollingDeltaY < 0 ? 0.28 : 0.72
-            DispatchQueue.global(qos: .userInteractive).async {
+            Self.syntheticTouchQueue.async {
                 let steps = 8
                 let start = renderer.panelPoint(fromLogicalU: targetU, v: fromV)
                 videoClient.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
@@ -1304,52 +1323,279 @@ final class InteractiveMetalView: MTKView {
         }
     }
 
+    // MARK: - macOS Native Input Method (NSTextInputClient) & Keyboard Routing
+
+    func updateAndroidTextInputActive(_ active: Bool) {
+        if isAndroidTextInputActive && !active {
+            lastTextCommitUptime = 0
+        }
+        isAndroidTextInputActive = active
+    }
+
+    private var isEditingText: Bool {
+        if isAndroidTextInputActive { return true }
+        return lastTextCommitUptime > 0 && (ProcessInfo.processInfo.systemUptime - lastTextCommitUptime) < 2.5
+    }
+
+    private func discardComposition() {
+        guard hasMarkedText() else { return }
+        inputContext?.discardMarkedText()
+        unmarkText()
+    }
+
+    private func compositionAnchorViewPoint() -> NSPoint {
+        if let click = lastClickViewPoint, bounds.contains(click) {
+            return click
+        }
+        if let renderer = frameRenderer {
+            let rect = renderer.activeDisplayGeometry(viewBounds: bounds).drawRect
+            if rect.width > 1, rect.height > 1 {
+                return NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.84)
+            }
+        }
+        return NSPoint(x: bounds.midX, y: bounds.midY)
+    }
+
+    private func notifyMarkedText() {
+        let text = markedTextStorage.string
+        if text.isEmpty {
+            onMarkedTextChanged?("", nil)
+        } else {
+            let anchor = compositionAnchorViewPoint()
+            let swiftUIPoint = CGPoint(x: anchor.x, y: bounds.height - anchor.y)
+            onMarkedTextChanged?(text, swiftUIPoint)
+        }
+    }
+
+    private func commitInputText(_ rawText: String) {
+        let delivery = TextInputRouter.delivery(for: rawText)
+        switch delivery {
+        case .none:
+            return
+        case .injectASCII(let ascii):
+            lastTextCommitUptime = ProcessInfo.processInfo.systemUptime
+            if controlClient?.isControlConnected == true {
+                controlClient?.sendText(ascii)
+            }
+        case .pasteClipboard(let text):
+            lastTextCommitUptime = ProcessInfo.processInfo.systemUptime
+            if controlClient?.isControlConnected == true {
+                controlClient?.sendPasteClipboard(text)
+            }
+        }
+    }
+
+    private func sendAndroidKey(androidKeycode: Int32, evdevCode: Int, metaState: Int32 = 0) {
+        if controlClient?.isControlConnected == true {
+            controlClient?.sendKeycode(androidKeycode, metaState: metaState)
+        } else if metaState == 0 {
+            videoClient?.sendHardwareKey(evdevCode: evdevCode)
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        // Forward modifier toggles (Shift / CapsLock) so macOS Chinese/English IME switches naturally.
+        _ = inputContext?.handleEvent(event)
+        super.flagsChanged(with: event)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        discardComposition()
+        if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
+            controlClient?.sendPasteClipboard(str)
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard isEditingText else { return }
+        discardComposition()
+        sendAndroidKey(androidKeycode: 29, evdevCode: 30, metaState: 0x3000)
+    }
+
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
-            if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
-                controlClient?.sendPasteClipboard(str)
-            }
-            return
-        }
-        if (mods == [.command, .control] && event.charactersIgnoringModifiers?.lowercased() == "f")
-            || (mods == .command && (event.keyCode == 36 || event.keyCode == 76)) {
-            onToggleFullScreen?()
-            return
-        }
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t" {
-            onToggleAlwaysOnTop?()
-            return
-        }
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "e" {
-            onToggleFillMode?()
-            return
-        }
+        // App-level Command shortcuts work regardless of active IME state.
         if mods.contains(.command) {
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
+                discardComposition()
+                if let str = NSPasteboard.general.string(forType: .string), !str.isEmpty {
+                    controlClient?.sendPasteClipboard(str)
+                }
+                return
+            }
+            if mods == .command, isEditingText, event.charactersIgnoringModifiers?.lowercased() == "a" {
+                discardComposition()
+                sendAndroidKey(androidKeycode: 29, evdevCode: 30, metaState: 0x3000) // Ctrl+A
+                return
+            }
+            if mods == .command, isEditingText, event.charactersIgnoringModifiers?.lowercased() == "x" {
+                discardComposition()
+                sendAndroidKey(androidKeycode: 52, evdevCode: 45, metaState: 0x3000) // Ctrl+X
+                return
+            }
+            if mods == .command, isEditingText, event.charactersIgnoringModifiers?.lowercased() == "z" {
+                discardComposition()
+                sendAndroidKey(androidKeycode: 54, evdevCode: 44, metaState: 0x3000) // Ctrl+Z
+                return
+            }
+            if (mods == [.command, .control] && event.charactersIgnoringModifiers?.lowercased() == "f")
+                || (mods == .command && (event.keyCode == 36 || event.keyCode == 76)) {
+                discardComposition()
+                onToggleFullScreen?()
+                return
+            }
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t" {
+                onToggleAlwaysOnTop?()
+                return
+            }
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "e" {
+                onToggleFillMode?()
+                return
+            }
+            discardComposition()
             super.keyDown(with: event)
+            return
+        }
+
+        // While macOS IME is actively composing (marked text visible), give every key
+        // (Space, 1-9, arrows, Backspace, Enter, Esc) exclusively to the macOS IME.
+        if hasMarkedText() {
+            interpretKeyEvents([event])
             return
         }
 
         let isLandscape = (frameRenderer?.androidRotation == 1 || frameRenderer?.androidRotation == 3)
         switch event.keyCode {
-        case 125: sendHardwareSwipe(fromV: 0.78, toV: 0.22) // Down -> Next episode
-        case 126: sendHardwareSwipe(fromV: 0.24, toV: 0.78) // Up -> Prev episode
-        case 123: if isLandscape { sendHardwareTap(u: 0.22, v: 0.5, doubleTap: true) } // Left in landscape -> Rewind
-        case 124: if isLandscape { sendHardwareTap(u: 0.78, v: 0.5, doubleTap: true) } // Right in landscape -> Fast-forward
-        case 49: sendHardwareTap(u: 0.5, v: 0.5) // Space -> Play / Pause
-        case 53: onSmartBack?()
-        case 51:
-            if controlClient != nil { controlClient?.sendKeycode(67) }
-            else { videoClient?.sendHardwareKey(evdevCode: 14) }
-        case 36, 76:
-            if controlClient != nil { controlClient?.sendKeycode(66) }
-            else { videoClient?.sendHardwareKey(evdevCode: 28) }
+        case 125: // Down
+            if isEditingText { sendAndroidKey(androidKeycode: 20, evdevCode: 108) }
+            else { sendHardwareSwipe(fromV: 0.78, toV: 0.22) }
+        case 126: // Up
+            if isEditingText { sendAndroidKey(androidKeycode: 19, evdevCode: 103) }
+            else { sendHardwareSwipe(fromV: 0.24, toV: 0.78) }
+        case 123: // Left
+            if isEditingText { sendAndroidKey(androidKeycode: 21, evdevCode: 105) }
+            else if isLandscape { sendHardwareTap(u: 0.22, v: 0.5, doubleTap: true) }
+        case 124: // Right
+            if isEditingText { sendAndroidKey(androidKeycode: 22, evdevCode: 106) }
+            else if isLandscape { sendHardwareTap(u: 0.78, v: 0.5, doubleTap: true) }
+        case 49: // Space
+            if isEditingText { commitInputText(" ") }
+            else { sendHardwareTap(u: 0.5, v: 0.5) }
+        case 53: // Esc
+            lastTextCommitUptime = 0
+            onSmartBack?()
+        case 51: // Backspace
+            sendAndroidKey(androidKeycode: 67, evdevCode: 14)
+        case 117: // Forward Delete
+            sendAndroidKey(androidKeycode: 112, evdevCode: 111)
+        case 36, 76: // Return / Enter
+            lastTextCommitUptime = 0
+            sendAndroidKey(androidKeycode: 66, evdevCode: 28)
+            onUserInteraction?()
         default:
-            if let chars = event.characters, !chars.isEmpty,
-               chars.unicodeScalars.allSatisfy({ $0.value >= 32 }) {
-                controlClient?.sendText(chars)
-            }
+            // Let macOS Input Method Kit process typing (Chinese Pinyin, Wubi, Emoji, dead keys, ASCII).
+            interpretKeyEvents([event])
+        }
+    }
+
+    // MARK: - NSTextInputClient
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text: String
+        if let s = string as? String { text = s }
+        else if let attr = string as? NSAttributedString { text = attr.string }
+        else { return }
+        unmarkText()
+        commitInputText(text)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let attr = string as? NSAttributedString {
+            markedTextStorage = NSMutableAttributedString(attributedString: attr)
+        } else if let s = string as? String {
+            markedTextStorage = NSMutableAttributedString(string: s)
+        } else {
+            markedTextStorage = NSMutableAttributedString()
+        }
+        let maxLoc = markedTextStorage.length
+        let clampedLoc = max(0, min(maxLoc, selectedRange.location))
+        let clampedLen = max(0, min(maxLoc - clampedLoc, selectedRange.length))
+        markedSelectedRange = NSRange(location: clampedLoc, length: clampedLen)
+        notifyMarkedText()
+    }
+
+    func unmarkText() {
+        let hadText = markedTextStorage.length > 0
+        markedTextStorage = NSMutableAttributedString()
+        markedSelectedRange = NSRange(location: 0, length: 0)
+        if hadText { notifyMarkedText() }
+    }
+
+    func selectedRange() -> NSRange {
+        markedSelectedRange
+    }
+
+    func markedRange() -> NSRange {
+        markedTextStorage.length > 0
+            ? NSRange(location: 0, length: markedTextStorage.length)
+            : NSRange(location: NSNotFound, length: 0)
+    }
+
+    func hasMarkedText() -> Bool {
+        markedTextStorage.length > 0
+    }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard markedTextStorage.length > 0, range.location != NSNotFound else { return nil }
+        let clamped = NSIntersectionRange(range, NSRange(location: 0, length: markedTextStorage.length))
+        guard clamped.length > 0 else { return nil }
+        actualRange?.pointee = clamped
+        return markedTextStorage.attributedSubstring(from: clamped)
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        [.underlineStyle, .underlineColor, .foregroundColor, .backgroundColor]
+    }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window else { return .zero }
+        let anchor = compositionAnchorViewPoint()
+        let x = max(16, min(bounds.width - 16, anchor.x))
+        let y = max(16, min(bounds.height - 32, anchor.y - 20))
+        let viewRect = NSRect(x: x, y: y, width: 1, height: 22)
+        let windowRect = convert(viewRect, to: nil)
+        return window.convertToScreen(windowRect)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int {
+        NSNotFound
+    }
+
+    override func doCommand(by selector: Selector) {
+        switch selector {
+        case #selector(NSResponder.deleteBackward(_:)):
+            sendAndroidKey(androidKeycode: 67, evdevCode: 14)
+        case #selector(NSResponder.deleteForward(_:)):
+            sendAndroidKey(androidKeycode: 112, evdevCode: 111)
+        case #selector(NSResponder.insertNewline(_:)),
+             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            lastTextCommitUptime = 0
+            sendAndroidKey(androidKeycode: 66, evdevCode: 28)
+            onUserInteraction?()
+        case #selector(NSResponder.cancelOperation(_:)):
+            lastTextCommitUptime = 0
+            onSmartBack?()
+        case #selector(NSResponder.moveLeft(_:)):
+            if isEditingText { sendAndroidKey(androidKeycode: 21, evdevCode: 105) }
+        case #selector(NSResponder.moveRight(_:)):
+            if isEditingText { sendAndroidKey(androidKeycode: 22, evdevCode: 106) }
+        case #selector(NSResponder.moveToBeginningOfLine(_:)):
+            if isEditingText { sendAndroidKey(androidKeycode: 122, evdevCode: 102) }
+        case #selector(NSResponder.moveToEndOfLine(_:)):
+            if isEditingText { sendAndroidKey(androidKeycode: 123, evdevCode: 107) }
+        default:
+            break
         }
     }
 }

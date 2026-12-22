@@ -12,6 +12,8 @@ struct TheaterWindowView: View {
     @State private var pointerInBar = false
     @State private var lastPointerTime: TimeInterval = 0
     @State private var splashIcon: NSImage?
+    @State private var imeMarkedText = ""
+    @State private var imeAnchorPoint: CGPoint?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let brandMint = Color(red: 0.05, green: 0.92, blue: 0.75)
@@ -28,12 +30,17 @@ struct TheaterWindowView: View {
                 fillMode: controller.isWindowFullScreen && controller.config.landscapeDisplayMode == .fillScreen,
                 autoCropLandscape: controller.config.landscapeDisplayMode != .fitFull,
                 sharpenStrength: controller.config.enableCasSharpening ? Float(controller.config.casStrength) : 0,
+                isTextInputActive: controller.isTextInputActive,
                 onSmartBack: { controller.handleSmartBack() },
                 onToggleFullScreen: { controller.toggleNativeFullScreen() },
                 onToggleAlwaysOnTop: { controller.toggleAlwaysOnTop() },
                 onToggleFillMode: { controller.toggleVideoFillMode() },
                 onPointerActivity: { revealHoverBarTemporarily() },
-                onUserInteraction: { controller.scheduleInteractionStateCheck() }
+                onUserInteraction: { controller.scheduleInteractionStateCheck() },
+                onMarkedTextChanged: { text, point in
+                    imeMarkedText = text
+                    imeAnchorPoint = point
+                }
             )
             .ignoresSafeArea()
             .allowsHitTesting(controller.state.isStreaming)
@@ -62,6 +69,28 @@ struct TheaterWindowView: View {
                     }
                     Spacer()
                 }
+            }
+
+            if controller.state.isStreaming && !imeMarkedText.isEmpty {
+                GeometryReader { proxy in
+                    let raw = imeAnchorPoint ?? CGPoint(x: proxy.size.width / 2, y: proxy.size.height * 0.16)
+                    let clampedX = max(84, min(proxy.size.width - 84, raw.x))
+                    let clampedY = max(44, min(proxy.size.height - 64, raw.y - 26))
+                    Text(imeMarkedText)
+                        .font(.system(size: 14, weight: .medium))
+                        .underline(true, color: brandMint)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(brandMint.opacity(0.55), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                        .position(x: clampedX, y: clampedY)
+                }
+                .allowsHitTesting(false)
             }
 
             if let toast = controller.toastMessage {
@@ -272,6 +301,8 @@ struct TheaterWindowView: View {
         hideBarTask = nil
         showHoverBar = false
         pointerInBar = false
+        imeMarkedText = ""
+        imeAnchorPoint = nil
         NSCursor.setHiddenUntilMouseMoves(false)
     }
 

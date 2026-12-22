@@ -24,6 +24,7 @@ final class HongguoController: ObservableObject {
     @Published var androidRotation: Int = 0
     @Published var isLandscapeVideo: Bool = false
     @Published var isWindowFullScreen: Bool = false
+    @Published var isTextInputActive: Bool = false
     @Published var showSettings = false
     @Published var installedVersion: String?
     @Published private(set) var compilationStatus = "正在检查…"
@@ -71,9 +72,16 @@ final class HongguoController: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
     private var sleeping = false
+    private var isBackingUp = false
     private var standbyTask: Task<Void, Never>?
     private var lastDisconnect: Date?
     private var toastTask: Task<Void, Never>?
+
+    private static let logFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     init() {
         self.config = RuntimeConfig.load()
@@ -339,6 +347,7 @@ final class HongguoController: ObservableObject {
 
     private func stopMedia() {
         mediaGeneration += 1
+        isTextInputActive = false
         qualityTask?.cancel()
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -701,7 +710,7 @@ final class HongguoController: ObservableObject {
     func togglePlayPause() {
         let renderer = metalRenderer
         let client = videoClient
-        DispatchQueue.global(qos: .userInteractive).async {
+        InteractiveMetalView.syntheticTouchQueue.async {
             let pt = renderer.panelPoint(fromLogicalU: 0.5, v: 0.5)
             client.sendPanelTouch(x: pt.x, y: pt.y, pressure: 512, identifier: 2)
             usleep(30_000)
@@ -717,7 +726,7 @@ final class HongguoController: ObservableObject {
         let renderer = metalRenderer
         let client = videoClient
         let steps = 10
-        DispatchQueue.global(qos: .userInteractive).async {
+        InteractiveMetalView.syntheticTouchQueue.async {
             let start = renderer.panelPoint(fromLogicalU: 0.5, v: fromV)
             client.sendPanelTouch(x: start.x, y: start.y, pressure: 512, identifier: 2)
             let stepUs = UInt32((durationMs * 1000) / steps)
@@ -804,6 +813,9 @@ final class HongguoController: ObservableObject {
         defer { polling = false }
         let id = mediaGeneration
         guard let info = await cli.queryDisplayAndFocusState(serial: serial), isActive(id) else { return }
+        if isTextInputActive != info.isTextInputActive {
+            isTextInputActive = info.isTextInputActive
+        }
         if let rotation = info.rotation, rotation != androidRotation {
             applyRotation(rotation)
         }
@@ -1038,20 +1050,57 @@ final class HongguoController: ObservableObject {
     }
 
     func backupUserAccountData() async {
-        let fm = FileManager.default
+        guard !isBackingUp else {
+            showToast("正在备份账户数据，请稍候…")
+            return
+        }
         let userdata = RuntimeConfig.avdDirectory.appendingPathComponent("userdata-qemu.img.qcow2")
-        guard fm.fileExists(atPath: userdata.path) else {
+        guard FileManager.default.fileExists(atPath: userdata.path) else {
             showToast("尚未生成账户数据文件")
             return
         }
-        if let serial = activeSerial, let adb = cli.findADB() {
+        isBackingUp = true
+        defer { isBackingUp = false }
+        showToast("正在同步并备份账户数据…")
+
+        let serial = activeSerial
+        let adb = cli.findADB()
+        var pausedForCopy = false
+        if let serial, let adb, await cli.activeEmulatorSerial() == serial {
             _ = try? await cli.run(executable: adb, arguments: ["-s", serial, "shell", "sync"], timeoutSeconds: 8)
+            // Freeze the dedicated guest briefly so QEMU's qcow2 metadata stays consistent during copy.
+            if let stop = try? await cli.run(executable: adb, arguments: ["-s", serial, "emu", "avd", "stop"], timeoutSeconds: 3),
+               stop.isSuccess {
+                pausedForCopy = true
+            }
         }
+        defer {
+            if pausedForCopy, let serial, !isInStandby, !isTerminating {
+                Task { [weak self] in await self?.cli.resumeIfPaused(serial: serial) }
+            }
+        }
+
+        let backupDir = RuntimeConfig.backupDirectory
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let dest = backupDir.appendingPathComponent("hongguo-account-\(formatter.string(from: Date())).qcow2")
+        let temp = backupDir.appendingPathComponent(".hongguo-backup-\(UUID().uuidString).qcow2")
         do {
-            try fm.createDirectory(at: RuntimeConfig.backupDirectory, withIntermediateDirectories: true)
-            let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
-            let dest = RuntimeConfig.backupDirectory.appendingPathComponent("hongguo-account-\(f.string(from: Date())).qcow2")
-            try fm.copyItem(at: userdata, to: dest)
+            try await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+                do {
+                    try fm.copyItem(at: userdata, to: temp)
+                    try fm.moveItem(at: temp, to: dest)
+                } catch {
+                    try? fm.removeItem(at: temp)
+                    throw error
+                }
+            }.value
+            if pausedForCopy, let serial, !isInStandby, !isTerminating {
+                pausedForCopy = false
+                await cli.resumeIfPaused(serial: serial)
+            }
             showToast("已备份账户与追剧数据：\(dest.lastPathComponent)")
         } catch {
             showToast("备份失败：\(error.localizedDescription)")
@@ -1067,11 +1116,13 @@ final class HongguoController: ObservableObject {
         videoClient.onFrame = { renderer.uploadFrame($0) }
         videoClient.onDisconnected = { [weak self] streamID in
             Task { @MainActor in
-                guard let self, self.videoClient.isCurrent(streamID), !self.isInStandby else { return }
+                guard let self, self.videoClient.isCurrent(streamID),
+                      !self.isInStandby, !self.isInstalling else { return }
                 self.appendLog("画面已断开，正在自动重连")
                 self.reconnectTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(500))
-                    guard let self, !Task.isCancelled, self.videoClient.isCurrent(streamID) else { return }
+                    guard let self, !Task.isCancelled, self.videoClient.isCurrent(streamID),
+                          !self.isInstalling else { return }
                     self.reconnectTask = nil
                     await self.reconnectMedia()
                 }
@@ -1131,8 +1182,7 @@ final class HongguoController: ObservableObject {
     }
 
     func appendLog(_ message: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        logs.append("[\(f.string(from: Date()))] \(message)")
+        logs.append("[\(Self.logFormatter.string(from: Date()))] \(message)")
         if logs.count > 200 { logs.removeFirst(logs.count - 200) }
     }
 
