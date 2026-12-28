@@ -138,4 +138,57 @@ final class RuntimeTests: XCTestCase {
             XCTAssertEqual(preset.width * 420, preset.density * 1080)
         }
     }
+
+    func testEmulatorTuningStripsUnusedSubsystemsWhilePreservingAVAndQuality() {
+        var config = RuntimeConfig()
+        XCTAssertEqual(config.resolution, .fhd189)
+        XCTAssertEqual(config.ramMB, 4096)
+        XCTAssertGreaterThanOrEqual(config.cpuCores, 4)
+
+        let args = AndroidCLIAdapter.emulatorArguments(config: config)
+        XCTAssertTrue(args.contains("-no-metrics"))
+        XCTAssertTrue(args.contains("-no-sim"))
+        XCTAssertTrue(args.contains("-no-passive-gps"))
+        XCTAssertTrue(args.contains("-no-location-ui"))
+        XCTAssertTrue(args.contains("-no-cache"))
+        XCTAssertTrue(args.contains("-no-audio"))
+        XCTAssertTrue(args.contains("-gpu"))
+        XCTAssertTrue(args.contains("host"))
+        let featureIndex = args.firstIndex(of: "-feature")
+        XCTAssertNotNil(featureIndex)
+        let features = featureIndex.map { args[$0 + 1] } ?? ""
+        for required in ["-GLPipeChecksum", "-Vulkan", "-WiFiPacketStream", "-BluetoothEmulation", "-ModemSimulator", "-QuickbootFileBacked"] {
+            XCTAssertTrue(features.contains(required), "Missing disabled feature \(required)")
+        }
+
+        let overrides4G = AndroidCLIAdapter.avdConfigOverrides(config: config)
+        XCTAssertEqual(overrides4G["hw.audioOutput"], "yes")
+        XCTAssertEqual(overrides4G["hw.gpu.enabled"], "yes")
+        XCTAssertEqual(overrides4G["hw.sensors.orientation"], "yes")
+        XCTAssertEqual(overrides4G["hw.lcd.vsync"], "60")
+        XCTAssertEqual(overrides4G["hw.keyboard.lid"], "no")
+        XCTAssertEqual(overrides4G["hw.gps"], "no")
+        XCTAssertEqual(overrides4G["hw.gsmModem"], "no")
+        XCTAssertEqual(overrides4G["hw.sdCard"], "no")
+        XCTAssertEqual(overrides4G["vm.heapSize"], "768")
+
+        config.ramMB = 3072
+        XCTAssertEqual(AndroidCLIAdapter.avdConfigOverrides(config: config)["vm.heapSize"], "512")
+
+        let disabled = Set(AndroidCLIAdapter.disabledGuestPackages)
+        for critical in [
+            RuntimeConfig.androidPackageName,
+            "com.android.phone",
+            "com.android.webview",
+            "com.android.systemui",
+            "com.android.launcher3",
+            "com.android.settings",
+            "com.android.networkstack",
+            "com.android.providers.media",
+            "com.android.packageinstaller",
+            "com.android.permissioncontroller"
+        ] {
+            XCTAssertFalse(disabled.contains(critical), "Must never disable critical package \(critical)")
+        }
+    }
 }

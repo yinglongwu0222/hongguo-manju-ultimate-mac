@@ -378,16 +378,70 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
     }
 
-    /// Keep the dedicated AOSP device's hardware settings in sync with the selected preset.
-    func applyAVDConfig(config: RuntimeConfig) throws {
-        let avdConfigURL = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
-        guard fm.fileExists(atPath: avdConfigURL.path) else { return }
+    static let disabledEmulatorFeatures: [String] = [
+        "GLPipeChecksum",
+        "BluetoothEmulation",
+        "ModemSimulator",
+        "MultiDisplay",
+        "ScreenRecording",
+        "VirtualScene",
+        "GnssGrpcV1",
+        "Uwb",
+        "LogcatPipe",
+        "VirtconsoleLogcat",
+        "NetsimWebUi",
+        "NetsimCliUi",
+        "WiFiPacketStream",
+        "QuickbootFileBacked",
+        "FastSnapshotV1",
+        "GenericSnapshotsUI",
+        "DownloadableSnapshot",
+        "Vulkan",
+        "VulkanQueueSubmitWithCommands",
+        "VulkanAstcLdrEmulation",
+        "VulkanVirtualQueue",
+        "VulkanUseDedicatedAhbMemoryType"
+    ]
 
-        let existing = try String(contentsOf: avdConfigURL, encoding: .utf8)
-        let overrides: [String: String] = [
+    static let disabledGuestPackages: [String] = [
+        "com.android.inputmethod.latin",
+        "com.android.bluetooth",
+        "com.android.bluetoothmidiservice",
+        "com.android.camera2",
+        "com.android.calendar",
+        "com.android.contacts",
+        "com.android.dialer",
+        "com.android.messaging",
+        "com.android.music",
+        "com.android.quicksearchbox",
+        "com.android.printspooler",
+        "com.android.bips",
+        "com.android.deskclock",
+        "com.android.gallery3d",
+        "com.android.traceur",
+        "com.android.emulator.multidisplay",
+        "com.android.cellbroadcastreceiver.module",
+        "com.android.cellbroadcastservice",
+        "com.android.rkpdapp",
+        "com.android.devicelockcontroller",
+        "com.android.dynsystem",
+        "com.android.imsserviceentitlement",
+        "com.android.managedprovisioning",
+        "com.android.dreams.basic",
+        "com.android.dreams.phototable",
+        "com.android.wallpaper.livepicker",
+        "com.android.wallpaperpicker",
+        "com.android.stk",
+        "com.android.simappdialog",
+        "com.android.calllogbackup",
+        "com.android.egg"
+    ]
+
+    static func avdConfigOverrides(config: RuntimeConfig) -> [String: String] {
+        [
             "hw.cpu.ncore": "\(config.cpuCores)",
             "hw.ramSize": "\(config.ramMB)",
-            "vm.heapSize": "768",
+            "vm.heapSize": config.ramMB <= 3072 ? "512" : "768",
             "hw.gpu.enabled": "yes",
             "hw.gpu.mode": config.gpuMode,
             "hw.lcd.width": "\(config.resolution.width)",
@@ -404,11 +458,57 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "hw.audioOutput": "yes",
             "hw.camera.back": "none",
             "hw.camera.front": "none",
+            "hw.gps": "no",
+            "hw.gsmModem": "no",
+            "hw.sdCard": "no",
+            "hw.accelerometer": "no",
+            "hw.accelerometer_uncalibrated": "no",
+            "hw.gyroscope": "no",
+            "hw.sensors.gyroscope_uncalibrated": "no",
+            "hw.sensors.humidity": "no",
+            "hw.sensors.light": "no",
+            "hw.sensors.magnetic_field": "no",
+            "hw.sensors.magnetic_field_uncalibrated": "no",
             "hw.sensors.orientation": "yes",
+            "hw.sensors.pressure": "no",
+            "hw.sensors.proximity": "no",
+            "hw.sensors.temperature": "no",
             "disk.dataPartition.size": "8192M",
             "fastboot.forceFastBoot": "no",
             "PlayStore.enabled": "false"
         ]
+    }
+
+    static func emulatorArguments(config: RuntimeConfig) -> [String] {
+        [
+            "-avd", RuntimeConfig.defaultAVDName,
+            "-no-window",
+            "-no-audio", // Never mix host QEMU playback with the client.
+            "-no-boot-anim",
+            "-no-snapshot",
+            "-no-metrics",
+            "-crash-report-mode", "disabled",
+            "-no-sim",
+            "-no-passive-gps",
+            "-no-location-ui",
+            "-no-cache",
+            "-feature", disabledEmulatorFeatures.map { "-\($0)" }.joined(separator: ","),
+            "-gpu", config.gpuMode,
+            "-cores", "\(config.cpuCores)",
+            "-memory", "\(config.ramMB)",
+            "-grpc", "\(RuntimeConfig.grpcPort)",
+            "-netdelay", "none",
+            "-netspeed", "full"
+        ]
+    }
+
+    /// Keep the dedicated AOSP device's hardware settings in sync with the selected preset.
+    func applyAVDConfig(config: RuntimeConfig) throws {
+        let avdConfigURL = RuntimeConfig.avdDirectory.appendingPathComponent("config.ini")
+        guard fm.fileExists(atPath: avdConfigURL.path) else { return }
+
+        let existing = try String(contentsOf: avdConfigURL, encoding: .utf8)
+        let overrides = Self.avdConfigOverrides(config: config)
 
         var seen = Set<String>()
         var outputLines: [String] = []
@@ -476,21 +576,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         try applyAVDConfig(config: config)
 
         let proc = Process()
-        let emuArgs = [
-            "-avd", RuntimeConfig.defaultAVDName,
-            "-no-window",
-            "-no-audio", // Never mix host QEMU playback with the client.
-            "-no-boot-anim",
-            "-no-snapshot",
-            "-gpu", config.gpuMode,
-            "-cores", "\(config.cpuCores)",
-            "-memory", "\(config.ramMB)",
-            "-grpc", "\(RuntimeConfig.grpcPort)",
-            "-netdelay", "none",
-            "-netspeed", "full"
-        ]
         proc.executableURL = URL(fileURLWithPath: emulator)
-        proc.arguments = emuArgs
+        proc.arguments = Self.emulatorArguments(config: config)
         proc.environment = buildEnvironment()
 
         let pipe = Pipe()
@@ -610,14 +697,18 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     /// wm resets or rebuild system overlays while the first decoder starts.
     func applyGuestPerformanceTweaks(serial: String) async {
         guard let adb = findADB() else { return }
+        let disableList = Self.disabledGuestPackages.joined(separator: " ")
         let script = """
-        marker=/data/local/tmp/hongguo-display-v36
+        marker=/data/local/tmp/hongguo-display-v37
         [ -f "$marker" ] && exit 0
         if wm size | grep -q 'Override size:'; then wm size reset || exit 1; fi
         if wm density | grep -q 'Override density:'; then wm density reset || exit 1; fi
         settings put secure immersive_mode_confirmations confirmed || exit 1
         settings put secure show_ime_with_hard_keyboard 0 || exit 1
-        pm disable-user --user 0 com.android.inputmethod.latin >/dev/null 2>&1 || true
+        for pkg in \(disableList); do
+            pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+            am force-stop "$pkg" >/dev/null 2>&1 || true
+        done
         settings put global window_animation_scale 0 || exit 1
         settings put global transition_animation_scale 0 || exit 1
         settings put global animator_duration_scale 0.75 || exit 1
@@ -626,7 +717,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         fi
         touch "$marker"
         """
-        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 10)
+        _ = try? await run(executable: adb, arguments: ["-s", serial, "shell", script], timeoutSeconds: 20)
     }
 
     /// Some AOSP images accept the media_session command without changing the

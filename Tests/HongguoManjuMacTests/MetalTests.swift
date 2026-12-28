@@ -184,4 +184,109 @@ final class MetalTests: XCTestCase {
             XCTAssertEqual(final.suffix(4), [128, 128, 128, 255])
         }
     }
+
+    func testAreaReductionFastPathPreservesAccuracyAcrossAllDownscaleRatios() throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Requires Metal")
+        let renderer = MetalFrameRenderer()
+        renderer.sharpenStrength = 0
+        let srcW = 108, srcH = 216
+        var rgba = [UInt8](repeating: 0, count: srcW * srcH * 4)
+        for y in 0..<srcH {
+            for x in 0..<srcW {
+                let i = (y * srcW + x) * 4
+                // Smooth linear ramp exercises pair2.x==0, pair2.y==0, and 4-tap branches without seams.
+                rgba[i] = UInt8(x * 2)
+                rgba[i + 1] = UInt8(min(255, y))
+                rgba[i + 2] = 120
+                rgba[i + 3] = 255
+            }
+        }
+        try rgba.withUnsafeMutableBytes { raw in
+            let ptr = try XCTUnwrap(raw.baseAddress)
+            renderer.attachMmap(pointer: ptr, length: raw.count)
+            defer { renderer.detachMmap() }
+            renderer.uploadFrame(.init(width: srcW, height: srcH, rotation: 0, sequence: 1,
+                                       bytes: ptr, byteCount: raw.count))
+            for (dstW, dstH) in [(86, 172), (60, 120), (40, 80), (30, 60)] {
+                renderer.requestRedraw()
+                let bgra = try render(renderer, width: dstW, height: dstH)
+                for y in 2..<(dstH - 2) {
+                    for x in 2..<(dstW - 2) {
+                        let offset = (y * dstW + x) * 4
+                        let expectedR = (Double(x) + 0.5) / Double(dstW) * Double(srcW) * 2.0 - 1.0
+                        let expectedG = (Double(y) + 0.5) / Double(dstH) * Double(srcH) - 0.5
+                        XCTAssertLessThan(abs(Double(bgra[offset + 2]) - expectedR), 3.0)
+                        XCTAssertLessThan(abs(Double(bgra[offset + 1]) - expectedG), 3.0)
+                        XCTAssertEqual(bgra[offset], 120)
+                    }
+                }
+            }
+        }
+    }
+
+    func testSmartTrueFullscreenExpandsForRightDrawerAndIgnoresTopDanmaku() throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Requires Metal")
+        let renderer = MetalFrameRenderer()
+        renderer.androidRotation = 1
+        renderer.autoCropLandscapeTo169 = true
+        renderer.fillEntireScreen = true
+
+        // Raw portrait panel 108x216 -> landscape 216x108 (18:9).
+        let w = 108, h = 216
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+
+        try rgba.withUnsafeMutableBytes { raw in
+            let ptr = try XCTUnwrap(raw.baseAddress)
+            let pixels = raw.bindMemory(to: UInt8.self)
+            func paintLogical(uRange: ClosedRange<Double>, vRange: ClosedRange<Double>, value: UInt8) {
+                for y in 0..<h {
+                    for x in 0..<w {
+                        // Inverse of rotation 1 (texU = 1 - v, texV = u => u = texV, v = 1 - texU)
+                        let u = (Double(y) + 0.5) / Double(h)
+                        let v = 1.0 - (Double(x) + 0.5) / Double(w)
+                        if uRange.contains(u) && vRange.contains(v) {
+                            let i = (y * w + x) * 4
+                            pixels[i] = value; pixels[i + 1] = value; pixels[i + 2] = value; pixels[i + 3] = 255
+                        }
+                    }
+                }
+            }
+
+            renderer.attachMmap(pointer: ptr, length: raw.count)
+            defer { renderer.detachMmap() }
+            var seq: UInt32 = 0
+            func push() {
+                seq += 1
+                renderer.uploadFrame(.init(width: w, height: h, rotation: 1, sequence: seq,
+                                           bytes: ptr, byteCount: raw.count))
+            }
+
+            // 1. Clean 16:9 video centered inside 18:9 + top danmaku crossing right margin.
+            paintLogical(uRange: 0.06...0.94, vRange: 0.0...1.0, value: 120)
+            paintLogical(uRange: 0.90...1.0, vRange: 0.04...0.22, value: 240)
+            for _ in 0..<3 { push() }
+            let view1610 = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            let gClean = renderer.activeDisplayGeometry(viewBounds: view1610)
+            XCTAssertGreaterThan(gClean.uvMinX, 0.05)
+            XCTAssertLessThan(gClean.uvMaxX, 0.95)
+            XCTAssertGreaterThanOrEqual(gClean.drawRect.height, 999)
+            XCTAssertGreaterThan(gClean.drawRect.width, 1600) // True edge-to-edge fill on 16:10.
+
+            // 2. Right-edge 选集 drawer slides open across u = 0.70..1.0, v = 0.0..1.0 (even dark #121212).
+            paintLogical(uRange: 0.70...1.0, vRange: 0.0...1.0, value: 18)
+            push(); push()
+            let gDrawer = renderer.activeDisplayGeometry(viewBounds: view1610)
+            XCTAssertEqual(gDrawer.uvMinX, 0)
+            XCTAssertEqual(gDrawer.uvMaxX, 1)
+            XCTAssertEqual(gDrawer.drawRect.width, 1600, accuracy: 0.5)
+
+            // 3. Drawer closes -> right margin returns to black -> auto-restores true fullscreen.
+            _ = memset(ptr, 0, raw.count)
+            paintLogical(uRange: 0.06...0.94, vRange: 0.0...1.0, value: 120)
+            for _ in 0..<8 { push() }
+            let gRestored = renderer.activeDisplayGeometry(viewBounds: view1610)
+            XCTAssertGreaterThan(gRestored.uvMinX, 0.05)
+            XCTAssertLessThan(gRestored.uvMaxX, 0.95)
+        }
+    }
 }

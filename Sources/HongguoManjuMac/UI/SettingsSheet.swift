@@ -149,7 +149,7 @@ struct SettingsSheet: View {
             } header: {
                 heading("窗口与全屏", "macwindow")
             } footer: {
-                Text("完整显示可保留选集和弹幕。放大或铺满时可能裁去部分边缘。")
+                Text("16:9 影院和铺满屏幕可去除横屏黑边；打开选集抽屉时会自动展宽以免遮挡，也可随时按 ⌘E 切换。")
             }
 
             Section {
@@ -206,8 +206,9 @@ struct SettingsSheet: View {
                     }
                 }
                 Picker("内存", selection: $controller.config.ramMB) {
-                    Text("6 GB（推荐）").tag(6144)
-                    Text("8 GB").tag(8192)
+                    ForEach(Set([3072, 4096, 6144, 8192, controller.config.ramMB]).sorted(), id: \.self) { mb in
+                        Text(mb == 4096 ? "4 GB（推荐）" : mb % 1024 == 0 ? "\(mb / 1024) GB" : "\(mb) MB").tag(mb)
+                    }
                 }
                 LabeledContent("Android 预编译") {
                     Text(controller.compilationStatus)

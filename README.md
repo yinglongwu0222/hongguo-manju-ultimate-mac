@@ -4,14 +4,14 @@
 
 # 红果漫剧 Mac 客户端
 
-**v3.5.1 · Apple Silicon · macOS 14 及以上 · 个人非商用**
+**v4.0.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
 
 [下载 Mac 安装包](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) ·
 [更新日志](./CHANGELOG.md) · [开发与维护](./MAINTENANCE.md) · [许可协议](./LICENSE)
 
 </div>
 
-在一个 Mac 窗口里看红果漫剧。竖屏用触控板滑动切集，横屏可自动进入 macOS 全屏，选集时按 `⌘E` 切回完整显示。
+在一个 Mac 窗口里看红果漫剧。竖屏用触控板滑动切集，横屏可自动进入 macOS 智能真全屏，点开选集抽屉时自动展宽防遮挡，也可随时按 `⌘E` 切换比例。
 
 这是个人开发的非官方客户端。红果原版 Android 应用运行在本机专用的 AOSP 14 ARM64 模拟器里，Mac 端用 SwiftUI、Metal 和 AVFoundation 负责窗口、画面与声音。账号登录、可选片源和观看权限由红果提供。
 
@@ -30,7 +30,7 @@
 
 需要搭载 Apple 芯片的 Mac、macOS 14 或更高版本。首次自动配置需要 [Homebrew](https://brew.sh/)、网络连接和足够的本地磁盘空间。首次下载系统镜像需要一些时间。安装或更新红果 Android 应用后，客户端会尝试预编译常用的程序代码，可能需要几分钟。日常启动只检查编译状态。
 
-1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-3.5.1-arm64.dmg`。
+1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-4.0.0-arm64.dmg`。
 2. 升级前用 `⌘Q` 退出旧版。打开磁盘映像，把「红果漫剧」拖进「应用程序」，无需删除原有模拟器和账户数据。
 3. 从「应用程序」启动。客户端按需配置 OpenJDK 17、Android 命令行工具、ADB、Emulator、ARM64 系统镜像和 scrcpy，并从官网获取红果 APK。
 
@@ -70,7 +70,7 @@ open "dist/红果漫剧.app"
 
 切换画布后，在同一页应用分辨率并重启内核。四档都保留 18:9 的长宽比例。小窗缩小时，Metal 根据像素覆盖面积采样，减少细线闪烁。等比原尺寸显示时对齐像素，放大时采用 Catmull–Rom 插值。锐化只调整亮度细节，若字幕边缘发硬，可调低强度或关闭锐化。
 
-横屏默认「完整显示」，便于打开选集和弹幕。想让正片更大，按 `⌘E` 切到 16:9 影院放大或铺满屏幕。放大时会裁去部分边缘，再按 `⌘E` 可循环切回。
+横屏默认「铺满屏幕」，借助 Metal 直接裁去安卓 18:9 左右黑边，在 16:9 外接屏和 16:10 MacBook 屏上都能四边无黑边真全屏观看；点开右侧选集、倍速或清晰度抽屉时会自动展宽回完整 18:9，关闭抽屉后自动恢复。也可随时按 `⌘E` 在「铺满屏幕」「16:9 影院」「完整显示」之间循环切换。
 
 启动时客户端会提前准备 Metal 纹理并试绘一帧。第一次点「全屏观看」时，如果红果切换播放器的瞬间出现全黑画面，客户端会短暂保留上一帧，减少黑屏闪烁。剧集加载时间仍受网络和片源影响。
 

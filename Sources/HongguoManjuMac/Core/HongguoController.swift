@@ -802,7 +802,10 @@ final class HongguoController: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollDisplayAndKioskState()
-                try? await Task.sleep(for: .seconds(3))
+                // User clicks/gestures already trigger immediate probes via scheduleInteractionStateCheck().
+                // Reduce background WindowManagerService lock polls during steady playback.
+                let seconds = self.repeatedLauncher ? 1 : (self.isTextInputActive ? 3 : 10)
+                try? await Task.sleep(for: .seconds(seconds), tolerance: .milliseconds(300))
             }
         }
     }

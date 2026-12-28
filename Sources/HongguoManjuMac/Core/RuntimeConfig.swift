@@ -56,9 +56,9 @@ struct RuntimeConfig: Codable, Equatable {
     }
 
     /// Landscape Full Screen framing mode (cycle anytime with `⌘E`):
-    /// - `fitFull` (default): Shows 100% of the 18:9 landscape UI so 选集 column 4, close `X`, and danmaku are NEVER clipped!
-    /// - `crop169`: Crops the left/right 5.5% margins for a larger 16:9 cinema picture while watching (no side drawer open).
-    /// - `fillScreen`: Zero-black-bar fill across the entire 16:10 MacBook display.
+    /// - `fillScreen` (default): Zero-black-bar true fullscreen on 16:9 and 16:10 displays; automatically expands to 18:9 when the right-edge 选集 drawer opens.
+    /// - `crop169`: Crops the left/right 5.5% margins for a larger 16:9 cinema picture while watching, with automatic 18:9 reveal when a right-edge drawer opens.
+    /// - `fitFull`: Always shows 100% of the 18:9 landscape canvas.
     enum LandscapeDisplayMode: String, Codable, CaseIterable, Identifiable {
         case fitFull = "fitFull"
         case crop169 = "crop169"
@@ -100,11 +100,11 @@ struct RuntimeConfig: Codable, Equatable {
     var enableCasSharpening: Bool = true
     var casStrength: Double = 0.65
     var cpuCores: Int = RuntimeConfig.recommendedCores
-    var ramMB: Int = 6144
+    var ramMB: Int = 4096
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
-    var landscapeDisplayMode: LandscapeDisplayMode = .fitFull
+    var landscapeDisplayMode: LandscapeDisplayMode = .fillScreen
     var keepAliveInDockOnClose: Bool = false
     // Earlier versions stored "true" unconditionally, even when the user
     // never chose standby. Require a deliberate opt-in under the new behavior.
@@ -125,11 +125,11 @@ struct RuntimeConfig: Codable, Equatable {
         enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
         casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.65
         cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? RuntimeConfig.recommendedCores
-        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 6144
+        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 4096
         gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
         autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true
-        landscapeDisplayMode = try c.decodeIfPresent(LandscapeDisplayMode.self, forKey: .landscapeDisplayMode) ?? .fitFull
+        landscapeDisplayMode = try c.decodeIfPresent(LandscapeDisplayMode.self, forKey: .landscapeDisplayMode) ?? .fillScreen
         if (try c.decodeIfPresent(Int.self, forKey: .closeBehaviorVersion) ?? 0) >= 1 {
             keepAliveInDockOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInDockOnClose) ?? false
         }
