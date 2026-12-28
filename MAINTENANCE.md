@@ -15,7 +15,7 @@
 | Mac 原生输入法、软键盘隐藏与按键路由 | `Core/TextInputRouter.swift`、`UI/MetalVideoCanvasView.swift`、`UI/TheaterWindowView.swift`、`Core/AndroidCLIAdapter.swift` | `NSTextInputClient` 预编辑与候选词定位、ASCII 直注与非 ASCII 剪贴板粘贴、`hw.keyboard.lid=no`、`show_ime_with_hard_keyboard=0` 与 `dumpsys input_method` 焦点识别 |
 | 视频传输、键盘与触摸 | `Stream/MetalMmapVideoClient.swift`、`Stream/StreamSocket.swift` | HTTP/2 分帧、图像大小、共享映射生命周期和输入流 |
 | 横屏 1080P 快捷选择 | `Core/PlaybackQuality.swift`、`Core/HongguoController.swift` | 检查播放器焦点、归一化坐标和多个清晰度标签，避免无条件点击 |
-| 首次全屏、颜色、缩放或点按偏移 | `UI/MetalVideoCanvasView.swift` | Metal 预热、全黑帧保护、绘制队列、旋转与触控反向映射、跨屏幕缩放倍率 |
+| 首次全屏、10-bit 神经超分、去色带、选集展宽或点按偏移 | `UI/MetalVideoCanvasView.swift`、`UI/MetalSuperResolution.swift` | Metal 预热、全黑帧保护、10-bit `.bgr10a2Unorm` + FP16 Anime4K Soft-S CNN + Apple `MTLFXSpatialScaler`、右边缘抽屉检测与触控反向映射 |
 | 混音直连、粘贴或强制旋转 | `Stream/ScrcpyAudioControlClient.swift` | 本机 scrcpy 与 server 版本、音频和控制套接字的握手顺序、临时转发清理 |
 | 备用音频中断 | `Stream/GrpcAudioClient.swift` | 模拟器 `streamAudio` 协议和 PCM 数据边界 |
 | 设备切换、音量、缓冲与断音 | `Stream/AudioOutput.swift`、[Sources/AudioDSP](./Sources/AudioDSP) | 输出设备重建、独立缓冲区、读写位置、插值、淡入淡出与限幅 |
@@ -42,10 +42,10 @@
 
 启动期间在后台提前准备纹理槽，并用离屏目标试绘。不要让预热结果覆盖已连接的新会话。切换方向时短暂保留上一帧，过滤播放器交接时的全黑画面。保护必须有时限，确保正片中的暗场、渐隐和真正的黑场能正常显示。
 
-1. 模拟器通过 `streamScreenshot` 将 RGBA8888 画面写入共享映射。协议字段以所用 SDK 的 `emulator/lib/emulator_controller.proto` 为准。
-2. 收到有效帧后复制到最多三个 Metal 纹理槽之一。正在显示或 GPU 仍在读取的槽不能被覆盖。新画面优先，避免积压旧帧。
-3. 根据实际输出像素选择采样方式。原尺寸对齐像素中心，小窗使用面积采样，放大使用带边界限制的 Catmull–Rom 插值。锐化使用局部亮度差，并限制在相邻亮度范围内。
-4. 主线程读取窗口状态和目标尺寸，渲染队列负责等待 `CAMetalLayer.nextDrawable()` 并提交绘制。连续缩放时合并请求，结束时即使播放器已暂停也要按新尺寸重绘。
+1. 模拟器通过 `streamScreenshot` 将 RGBA8888 画面写入共享映射，客户端在收到首帧后自动解链临时 `.mmap` 文件并用复用缓冲零分配解析消息。协议字段以所用 SDK 的 `emulator/lib/emulator_controller.proto` 为准。
+2. 收到有效帧后复制到最多三个 Metal 纹理槽之一，并在横屏裁剪模式下顺手采样右黑边中段 11 个像素以检测「选集」抽屉自动展宽（忽略顶部弹幕）。正在显示或 GPU 仍在读取的槽不能被覆盖。新画面优先，避免积压旧帧。
+3. 根据实际输出像素选择管线：全屏或放大（`dst > src` 且非动画过渡）走 `MetalSuperResolution`（边缘保护去色带 → FP16 Anime4K v4.0 Restore CNN Soft-S 细节修复 → Apple `MTLFXSpatialScaler` 硬件超分 → 10-bit `.bgr10a2Unorm` 直出）；原尺寸对齐像素中心；小窗缩小使用面积采样并精简邻域采样次数。
+4. 主线程读取窗口状态和目标尺寸，渲染队列负责等待 `CAMetalLayer.nextDrawable()` 并提交绘制。`MTKView` 保持 `framebufferOnly = true` 以保留全屏直通扫描输出，ProMotion 屏锁定 60 Hz 2:1 同步，静止 1 秒或窗口遮挡时自动暂停 `CVDisplayLink`。
 5. 比较画质时固定剧集、剧内清晰度、窗口尺寸和显示器。默认 `1080×2160` 指模拟器画布，具体视频分辨率由红果应用决定。屏幕刷新率也不能代表片源帧率。
 
 ### 音频
