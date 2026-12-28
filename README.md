@@ -4,7 +4,7 @@
 
 # 红果漫剧 Mac 客户端
 
-**v4.0.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
+**v4.1.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
 
 [下载 Mac 安装包](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) ·
 [更新日志](./CHANGELOG.md) · [开发与维护](./MAINTENANCE.md) · [许可协议](./LICENSE)
@@ -30,7 +30,7 @@
 
 需要搭载 Apple 芯片的 Mac、macOS 14 或更高版本。首次自动配置需要 [Homebrew](https://brew.sh/)、网络连接和足够的本地磁盘空间。首次下载系统镜像需要一些时间。安装或更新红果 Android 应用后，客户端会尝试预编译常用的程序代码，可能需要几分钟。日常启动只检查编译状态。
 
-1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-4.0.0-arm64.dmg`。
+1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-4.1.0-arm64.dmg`。
 2. 升级前用 `⌘Q` 退出旧版。打开磁盘映像，把「红果漫剧」拖进「应用程序」，无需删除原有模拟器和账户数据。
 3. 从「应用程序」启动。客户端按需配置 OpenJDK 17、Android 命令行工具、ADB、Emulator、ARM64 系统镜像和 scrcpy，并从官网获取红果 APK。
 
@@ -68,7 +68,7 @@ open "dist/红果漫剧.app"
 | 900×1800 | 多任务时降低负载 |
 | 720×1440 | 小窗或优先考虑续航时使用 |
 
-切换画布后，在同一页应用分辨率并重启内核。四档都保留 18:9 的长宽比例。小窗缩小时，Metal 根据像素覆盖面积采样，减少细线闪烁。等比原尺寸显示时对齐像素，放大时采用 Catmull–Rom 插值。锐化只调整亮度细节，若字幕边缘发硬，可调低强度或关闭锐化。
+切换画布后，在同一页应用分辨率并重启内核。四档都保留 18:9 的长宽比例。全屏或放大观看时，Metal 会自动启用 **10-bit 色彩直出、边缘保护去色带、FP16 漫剧细节修复 CNN 与 Apple 原生 MetalFX 空间超分**，让 720P/1080P 流媒体画面在 4K 与 XDR 屏上呈现更清晰的发丝、线条和字幕；小窗缩小时自动切换面积采样减少细线闪烁。可在设置的「播放」页调节增强强度或关闭。
 
 横屏默认「铺满屏幕」，借助 Metal 直接裁去安卓 18:9 左右黑边，在 16:9 外接屏和 16:10 MacBook 屏上都能四边无黑边真全屏观看；点开右侧选集、倍速或清晰度抽屉时会自动展宽回完整 18:9，关闭抽屉后自动恢复。也可随时按 `⌘E` 在「铺满屏幕」「16:9 影院」「完整显示」之间循环切换。
 

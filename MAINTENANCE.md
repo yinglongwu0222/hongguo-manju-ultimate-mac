@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用于红果漫剧 Mac 客户端 v4.0.0。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
+适用于红果漫剧 Mac 客户端 v4.1.0。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
 
 ## 改动位置速查
 
@@ -32,7 +32,7 @@
 
 ### 启动与旋转
 
-- 专用 AVD 里的 `/data/local/tmp/hongguo-display-v37` 标记用于跳过重复的显示、输入法（含 `show_ime_with_hard_keyboard=0` 与停用 `com.android.inputmethod.latin`）及可逆 AOSP 预装精简配置。修改这些配置时一并检查标记版本。核实显示设置时要区分物理尺寸和 Android 的临时覆盖值。
+- 专用 AVD 里的 `/data/local/tmp/hongguo-display-v38` 标记用于跳过重复的显示、输入法（含 `show_ime_with_hard_keyboard=0` 与停用 `com.android.inputmethod.latin`）及可逆 AOSP 预装与空转 Provider 精简配置。修改这些配置时一并检查标记版本。核实显示设置时要区分物理尺寸和 Android 的临时覆盖值。
 - 通过 Android 的 MAIN 和 LAUNCHER 启动红果。窗口交接期间，`mCurrentFocus` 可能暂时为空，`mCurrentRotation` 仍有效。单独读取旋转状态，避免只因焦点丢失就重新启动红果。
 
 - 首次连接时先看 `dumpsys window displays` 的焦点，启动器和开屏页最多等待约 8 秒。遇到系统对话框立即结束焦点检查。随后仅对共享缓冲区的空白画面短暂等待，重连时跳过。点击后的前两次旋转检查同样只查显示信息，弹窗和首页判断仍用完整窗口信息。
@@ -90,10 +90,10 @@ open "dist/红果漫剧.app"
 公开发布使用项目生成的图标。先核对脚本默认版本、README 与更新日志，再构建发布包。
 
 ```bash
-PUBLIC_RELEASE=1 VERSION=4.0.0 make dmg
+PUBLIC_RELEASE=1 VERSION=4.1.0 make dmg
 codesign --verify --deep --strict "dist/红果漫剧.app"
-hdiutil verify "dist/HongguoManjuMac-4.0.0-arm64.dmg"
-shasum -a 256 "dist/HongguoManjuMac-4.0.0-arm64.dmg"
+hdiutil verify "dist/HongguoManjuMac-4.1.0-arm64.dmg"
+shasum -a 256 "dist/HongguoManjuMac-4.1.0-arm64.dmg"
 ```
 
 上述签名检查用于验证本地签名完整性，发布包未经 Apple 公证。发布前确认不包含本机缓存、账户镜像、私人图标、APK 或 Android 系统镜像。分发时遵守[非商用许可](./LICENSE)。

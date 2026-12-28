@@ -10,7 +10,9 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
+    private let pipelineStateBGR10: MTLRenderPipelineState
     private let samplerState: MTLSamplerState
+    private let superResolution: MetalSuperResolution?
     private let textureLock = NSLock()
     // nextDrawable may block for up to a second while AppKit reconfigures a
     // display. Never acquire a drawable on the event / input thread.
@@ -335,11 +337,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             return dot(c, float3(0.2126, 0.7152, 0.0722));
         }
 
-        inline float neighborLuma(texture2d<float> tex, sampler samp, float2 uv,
-                                  float2 size, float2 texel, float span) {
-            if (span > 1.0) {
-                return luma(reduceImage(tex, samp, uv * size, texel, span));
-            }
+        inline float neighborLuma(texture2d<float> tex, sampler samp, float2 uv) {
             return luma(tex.sample(samp, uv).rgb);
         }
 
@@ -370,15 +368,15 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             // Work in luma with a single bounded offset for all three channels.
             // Avoid amplifying compression noise, tinting edges or adding halos.
             float2 d = max(span, 1.0) * texel;
-            float n = neighborLuma(tex, samp, in.uv - float2(0.0, d.y), size, texel, span);
-            float s = neighborLuma(tex, samp, in.uv + float2(0.0, d.y), size, texel, span);
-            float w = neighborLuma(tex, samp, in.uv - float2(d.x, 0.0), size, texel, span);
-            float e = neighborLuma(tex, samp, in.uv + float2(d.x, 0.0), size, texel, span);
+            float n = neighborLuma(tex, samp, in.uv - float2(0.0, d.y));
+            float s = neighborLuma(tex, samp, in.uv + float2(0.0, d.y));
+            float w = neighborLuma(tex, samp, in.uv - float2(d.x, 0.0));
+            float e = neighborLuma(tex, samp, in.uv + float2(d.x, 0.0));
             float y = luma(c);
             float lo = min(y, min(min(n, s), min(w, e)));
             float hi = max(y, max(max(n, s), max(w, e)));
             float contrast = hi - lo;
-            float gain = smoothstep(0.008, 0.04, contrast) *
+            float gain = smoothstep(0.012, 0.045, contrast) *
                          (1.35 - 0.95 * smoothstep(0.15, 0.6, contrast));
             float detail = y - 0.25 * (n + s + w + e);
             float lower = max(lo - y, -min(c.r, min(c.g, c.b)));
@@ -395,12 +393,19 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         self.pipelineState = try! dev.makeRenderPipelineState(descriptor: desc)
 
+        let desc10 = MTLRenderPipelineDescriptor()
+        desc10.vertexFunction = library.makeFunction(name: "hg_vertex")
+        desc10.fragmentFunction = library.makeFunction(name: "hg_fragment")
+        desc10.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+        self.pipelineStateBGR10 = try! dev.makeRenderPipelineState(descriptor: desc10)
+
         let sampDesc = MTLSamplerDescriptor()
         sampDesc.minFilter = .linear
         sampDesc.magFilter = .linear
         sampDesc.sAddressMode = .clampToEdge
         sampDesc.tAddressMode = .clampToEdge
         self.samplerState = dev.makeSamplerState(descriptor: sampDesc)!
+        self.superResolution = MetalSuperResolution(device: dev)
 
         super.init()
     }
@@ -420,7 +425,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             }
             guard let first = pool.first else { return }
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: 256, height: 128, mipmapped: false
+                pixelFormat: .bgr10a2Unorm, width: 256, height: 128, mipmapped: false
             )
             desc.usage = .renderTarget
             desc.storageMode = .private
@@ -432,7 +437,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                     let params = Uniforms(scaleX: 1, scaleY: 1, uvMinX: 0, uvMaxX: 1, uvMinY: 0, uvMaxY: 1,
                                           rotationMode: 1, sharpenStrength: 0.65, pixelSpan: 0.75,
                                           offsetX: 0, offsetY: 0)
-                    encode(encoder, slot: first, uniforms: params)
+                    encode(encoder, slot: first, uniforms: params, pixelFormat: .bgr10a2Unorm)
                     cmd.commit()
                     cmd.waitUntilCompleted()
                 }
@@ -447,7 +452,10 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     func configure(view: MTKView) {
         self.mtkView = view
         view.device = device
-        view.colorPixelFormat = .bgra8Unorm
+        // 10-bit RGB output uses the exact same 32 bpp bandwidth as bgra8Unorm while giving
+        // 4x finer gradient steps on Apple Silicon XDR and 10-bit external monitors.
+        view.colorPixelFormat = .bgr10a2Unorm
+        view.framebufferOnly = true
         // SDR Android RGBA already carries a transfer curve. Tag the output for
         // ColorSync on P3 panels without applying an additional gamma conversion.
         view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -629,6 +637,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             source = nil
             sourceLength = 0
             slots.removeAll()
+            superResolution?.releaseResources()
             textureLock.withLock {
                 generation &+= 1
                 resetTransitionLocked()
@@ -908,19 +917,18 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
     }
 
-    /// The same render pass can target an offscreen BGRA texture without a window.
+    /// The same render pass can target an offscreen BGRA8 or 10-bit BGR10A2 texture without a window.
     @discardableResult
     func render(to pass: MTLRenderPassDescriptor, presenting drawable: MTLDrawable? = nil,
                 viewport: CGSize? = nil, session expected: UInt64? = nil) -> MTLCommandBuffer? {
         guard let output = pass.colorAttachments[0].texture,
-              let cmd = commandQueue.makeCommandBuffer(),
-              let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+              let cmd = commandQueue.makeCommandBuffer() else { return nil }
 
         // Claim the newest frame *after* obtaining a drawable. A temporarily
         // unavailable drawable must not consume the last frame of a paused video.
         let size = CGSize(width: output.width, height: output.height)
         let bounds = CGRect(origin: .zero, size: viewport ?? size)
-        let state: (FrameSlot, UInt64, Uniforms)? = textureLock.withLock {
+        let state: (FrameSlot, UInt64, Uniforms, MetalSuperResolution.Plan?)? = textureLock.withLock {
             guard expected == nil || expected == generation, needsDrawLocked, let slot = latest else { return nil }
             let geom = geometryLocked(viewBounds: bounds)
             let rect = geom.drawRect
@@ -943,20 +951,43 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 offsetX: snap ? Float(2 * (rect.minX.rounded() - rect.minX) / bounds.width) : 0,
                 offsetY: snap ? Float(2 * (rect.minY.rounded() - rect.minY) / bounds.height) : 0
             )
+            let srPlan = superResolution != nil
+                ? MetalSuperResolution.makePlan(geometry: geom, bounds: bounds, outputSize: size)
+                : nil
             slot.readers += 1
             lastViewport = bounds.size
             lastSurface = size
             inFlight += 1
             pending = false
             forceRedraw = false
-            return (slot, generation, uniforms)
+            return (slot, generation, uniforms, srPlan)
         }
-        guard let (slot, session, uniforms) = state else {
-            encoder.endEncoding()
-            return nil
-        }
+        guard let (slot, session, uniforms, srPlan) = state else { return nil }
 
-        encode(encoder, slot: slot, uniforms: uniforms)
+        let usedSR = srPlan.map { plan in
+            superResolution?.encode(
+                commandBuffer: cmd,
+                sourceTexture: slot.texture,
+                finalPass: pass,
+                plan: plan,
+                enhanceStrength: uniforms.sharpenStrength
+            ) ?? false
+        } ?? false
+
+        if !usedSR {
+            guard let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+                textureLock.withLock {
+                    slot.readers -= 1
+                    if generation == session {
+                        inFlight -= 1
+                        forceRedraw = true
+                        wakeDisplayLinkLocked()
+                    }
+                }
+                return nil
+            }
+            encode(encoder, slot: slot, uniforms: uniforms, pixelFormat: output.pixelFormat)
+        }
 
         cmd.addCompletedHandler { [weak self, slot] command in
             guard let self else { return }
@@ -989,9 +1020,10 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         return cmd
     }
 
-    private func encode(_ encoder: MTLRenderCommandEncoder, slot: FrameSlot, uniforms: Uniforms) {
+    private func encode(_ encoder: MTLRenderCommandEncoder, slot: FrameSlot, uniforms: Uniforms,
+                        pixelFormat: MTLPixelFormat = .bgra8Unorm) {
         var params = uniforms
-        encoder.setRenderPipelineState(pipelineState)
+        encoder.setRenderPipelineState(pixelFormat == .bgr10a2Unorm ? pipelineStateBGR10 : pipelineState)
         encoder.setVertexBytes(&params, length: MemoryLayout<Uniforms>.size, index: 0)
         encoder.setFragmentTexture(slot.texture, index: 0)
         encoder.setFragmentSamplerState(samplerState, index: 0)

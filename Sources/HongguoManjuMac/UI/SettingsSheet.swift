@@ -90,18 +90,18 @@ struct SettingsSheet: View {
     private var playbackTab: some View {
         Form {
             Section {
-                Toggle("自适应锐化", isOn: $controller.config.enableCasSharpening)
-                percentSlider("锐化强度", value: $controller.config.casStrength, range: 0.1...1)
+                Toggle("Metal 超分与细节修复", isOn: $controller.config.enableCasSharpening)
+                percentSlider("增强强度", value: $controller.config.casStrength, range: 0.1...1)
                     .disabled(!controller.config.enableCasSharpening)
                 VStack(alignment: .leading, spacing: 5) {
                     LabeledContent("选择剧内 1080P") { Text("⇧⌘1").monospacedDigit() }
-                    Text("进入剧内「全屏观看」，轻点画面显示控制栏，按 ⇧⌘1 或点 HD。可选清晰度由剧集提供。")
+                    Text("放大或全屏时自动启用 10-bit 色彩、去色带、FP16 动漫细节修复与 Apple MetalFX 超分。剧内有 1080P 时可按 ⇧⌘1 切换。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
-                heading("画面", "rectangle.on.rectangle")
+                heading("画面 · 10-bit MetalFX", "rectangle.on.rectangle")
             }
 
             Section {

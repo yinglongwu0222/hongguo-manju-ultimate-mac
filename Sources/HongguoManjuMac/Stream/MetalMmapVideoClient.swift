@@ -16,6 +16,8 @@ private final class FrameMapping: @unchecked Sendable {
     let path: String
     let size = 24 * 1024 * 1024
     let pointer: UnsafeMutableRawPointer
+    private let unlinkLock = NSLock()
+    private var unlinked = false
 
     init() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).resolvingSymlinksInPath()
@@ -29,12 +31,23 @@ private final class FrameMapping: @unchecked Sendable {
             unlink(path)
             throw POSIXError(.ENOMEM)
         }
+        _ = madvise(ptr, size, MADV_SEQUENTIAL)
         pointer = ptr
+    }
+
+    /// Unlink the filesystem entry once the emulator has mapped the shared region,
+    /// avoiding orphan temp files and unnecessary directory-entry persistence.
+    func unlinkPathOnce() {
+        unlinkLock.withLock {
+            guard !unlinked else { return }
+            unlinked = true
+            unlink(path)
+        }
     }
 
     deinit {
         munmap(pointer, size)
-        unlink(path)
+        unlinkPathOnce()
     }
 }
 
@@ -282,21 +295,25 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 }
             }
         }
-        var grpcBuffer = Data()
+        // Reusable buffers eliminate ~240 per-second heap allocations on the 60 fps frame loop.
+        var headerBuf = [UInt8](repeating: 0, count: 9)
+        var payloadBuf = [UInt8]()
+        payloadBuf.reserveCapacity(4096)
+        var grpcBuf = [UInt8]()
+        grpcBuf.reserveCapacity(4096)
+        var grpcOffset = 0
         var pendingWindowAck: UInt32 = 0
 
         while lock.withLock({ socket === channel }) {
-            guard let hdr = readExactly(fd: fd, count: 9) else { break }
-            let length = (Int(hdr[0]) << 16) | (Int(hdr[1]) << 8) | Int(hdr[2])
+            guard readExactly(fd: fd, into: &headerBuf, count: 9) else { break }
+            let length = (Int(headerBuf[0]) << 16) | (Int(headerBuf[1]) << 8) | Int(headerBuf[2])
             guard length <= 1_048_576 else { break }
-            let type = hdr[3]
-            let flags = hdr[4]
-            let streamId = readUInt32BE(hdr, offset: 5) & 0x7FFFFFFF
+            let type = headerBuf[3]
+            let flags = headerBuf[4]
+            let streamId = readUInt32BE(headerBuf, offset: 5) & 0x7FFFFFFF
 
-            var payload = Data()
             if length > 0 {
-                guard let p = readExactly(fd: fd, count: length) else { break }
-                payload = p
+                guard readExactly(fd: fd, into: &payloadBuf, count: length) else { break }
             }
 
             switch type {
@@ -308,16 +325,16 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                 }
 
             case 0x06: // PING -> echo ACK
-                if (flags & 0x01) == 0 && payload.count == 8 {
+                if (flags & 0x01) == 0 && length == 8 {
                     var ack = Data()
-                    appendH2Frame(&ack, type: 0x06, flags: 0x01, streamId: 0, payload: payload)
+                    appendH2Frame(&ack, type: 0x06, flags: 0x01, streamId: 0, payload: Data(payloadBuf[0..<8]))
                     _ = sendAllLocked(fd: fd, data: ack)
                 }
 
             case 0x00: // DATA on stream 1
-                if streamId == 1 && !payload.isEmpty {
-                    grpcBuffer.append(payload)
-                    pendingWindowAck += UInt32(payload.count)
+                if streamId == 1 && length > 0 {
+                    grpcBuf.append(contentsOf: payloadBuf[0..<length])
+                    pendingWindowAck += UInt32(length)
                     if pendingWindowAck >= 32_768 {
                         var wuFrames = Data()
                         var inc = Data()
@@ -327,12 +344,12 @@ final class MetalMmapVideoClient: @unchecked Sendable {
                         _ = sendAllLocked(fd: fd, data: wuFrames)
                         pendingWindowAck = 0
                     }
-                    guard drainGRPCMessages(&grpcBuffer, channel: channel, mapping: mapping) else { return }
+                    guard drainGRPCMessages(&grpcBuf, offset: &grpcOffset, channel: channel, mapping: mapping) else { return }
                 }
 
             case 0x01: // HEADERS on stream 1 (check for immediate gRPC error trailers / END_STREAM)
                 if streamId == 1 && (flags & 0x01) != 0 {
-                    let msg = String(data: payload, encoding: .ascii) ?? "gRPC stream rejected"
+                    let msg = String(decoding: payloadBuf[0..<length], as: UTF8.self)
                     onLog?("[MetalMmap] gRPC 拒绝显存通道：\(msg.prefix(200))")
                     break
                 }
@@ -358,88 +375,96 @@ final class MetalMmapVideoClient: @unchecked Sendable {
 
     }
 
-    private func drainGRPCMessages(_ buffer: inout Data, channel: StreamSocket, mapping: FrameMapping) -> Bool {
-        while buffer.count >= 5 {
-            let base = buffer.startIndex
-            let length = Int(readUInt32BE(buffer, offset: base + 1))
-            guard buffer[base] == 0, length <= 1_048_576 else { return false }
-            if buffer.count < 5 + length { break }
-            let message = buffer.subdata(in: (base + 5)..<(base + 5 + length))
-            buffer = Data(buffer.dropFirst(5 + length))
-            guard let frame = parseImageProto(message),
+    private func drainGRPCMessages(_ buffer: inout [UInt8], offset: inout Int,
+                                   channel: StreamSocket, mapping: FrameMapping) -> Bool {
+        while buffer.count - offset >= 5 {
+            let length = Int(readUInt32BE(buffer, offset: offset + 1))
+            guard buffer[offset] == 0, length <= 1_048_576 else { return false }
+            if buffer.count - offset < 5 + length { break }
+            let msgStart = offset + 5
+            let msgEnd = msgStart + length
+            offset = msgEnd
+            guard let frame = parseImageProto(buffer, start: msgStart, end: msgEnd),
                   (1...16384).contains(frame.width), (1...16384).contains(frame.height) else { continue }
             let count = frame.width * frame.height * 4
             guard count <= mapping.size else { return false }
             let current = lock.withLock { socket === channel }
             guard current else { return false }
+            mapping.unlinkPathOnce()
             onFrame?(MmapVideoFrame(width: frame.width, height: frame.height,
                                     rotation: frame.rotation, sequence: frame.seq,
                                     bytes: UnsafeRawPointer(mapping.pointer), byteCount: count))
             lock.withLock { if socket === channel { receivedFrame = true } }
+        }
+        if offset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            offset = 0
+        } else if offset >= 4096 {
+            buffer.removeFirst(offset)
+            offset = 0
         }
         return true
     }
 
     // MARK: - Minimal Protobuf Parser for `Image { format: ImageFormat, seq: uint32 }`
 
-    private func parseImageProto(_ data: Data) -> (width: Int, height: Int, rotation: Int, seq: UInt32)? {
+    private func parseImageProto(_ data: [UInt8], start: Int, end: Int) -> (width: Int, height: Int, rotation: Int, seq: UInt32)? {
         var width = 0
         var height = 0
         var rotation = 0
         var seq: UInt32 = 0
 
-        var i = 0
-        let count = data.count
-        while i < count {
-            guard let tag = readVarint(data, index: &i) else { break }
+        var i = start
+        while i < end {
+            guard let tag = readVarint(data, index: &i, end: end) else { break }
             let fieldNum = Int(tag >> 3)
             let wireType = Int(tag & 0x07)
 
             switch (fieldNum, wireType) {
             case (1, 2): // format: ImageFormat
-                guard let len = readVarint(data, index: &i), len <= UInt64(count - i) else { return nil }
-                let sub = data.subdata(in: i..<(i + Int(len)))
-                i += Int(len)
-                parseImageFormatProto(sub, width: &width, height: &height, rotation: &rotation)
+                guard let len = readVarint(data, index: &i, end: end), len <= UInt64(end - i) else { return nil }
+                let subEnd = i + Int(len)
+                parseImageFormatProto(data, start: i, end: subEnd, width: &width, height: &height, rotation: &rotation)
+                i = subEnd
             case (5, 0): // seq: uint32
-                if let v = readVarint(data, index: &i) { seq = UInt32(truncatingIfNeeded: v) }
+                if let v = readVarint(data, index: &i, end: end) { seq = UInt32(truncatingIfNeeded: v) }
             default:
-                if !skipWireField(data, wireType: wireType, index: &i) { return nil }
+                if !skipWireField(data, wireType: wireType, index: &i, end: end) { return nil }
             }
         }
         return (width, height, rotation, seq)
     }
 
-    private func parseImageFormatProto(_ data: Data, width: inout Int, height: inout Int, rotation: inout Int) {
-        var i = 0
-        let count = data.count
-        while i < count {
-            guard let tag = readVarint(data, index: &i) else { break }
+    private func parseImageFormatProto(_ data: [UInt8], start: Int, end: Int,
+                                       width: inout Int, height: inout Int, rotation: inout Int) {
+        var i = start
+        while i < end {
+            guard let tag = readVarint(data, index: &i, end: end) else { break }
             let fieldNum = Int(tag >> 3)
             let wireType = Int(tag & 0x07)
 
             switch (fieldNum, wireType) {
             case (2, 2): // rotation: Rotation { rotation = 1 }
-                guard let len = readVarint(data, index: &i), len <= UInt64(count - i) else { return }
-                let sub = data.subdata(in: i..<(i + Int(len)))
-                i += Int(len)
-                var j = 0
-                while j < sub.count {
-                    guard let rTag = readVarint(sub, index: &j) else { break }
+                guard let len = readVarint(data, index: &i, end: end), len <= UInt64(end - i) else { return }
+                let subEnd = i + Int(len)
+                var j = i
+                i = subEnd
+                while j < subEnd {
+                    guard let rTag = readVarint(data, index: &j, end: subEnd) else { break }
                     let rField = Int(rTag >> 3)
                     let rWire = Int(rTag & 0x07)
-                    if rField == 1 && rWire == 0, let rv = readVarint(sub, index: &j) {
+                    if rField == 1 && rWire == 0, let rv = readVarint(data, index: &j, end: subEnd) {
                         rotation = Int(rv & 3)
-                    } else if !skipWireField(sub, wireType: rWire, index: &j) {
+                    } else if !skipWireField(data, wireType: rWire, index: &j, end: subEnd) {
                         break
                     }
                 }
             case (3, 0): // width
-                if let v = readVarint(data, index: &i) { width = Int(clamping: v) }
+                if let v = readVarint(data, index: &i, end: end) { width = Int(clamping: v) }
             case (4, 0): // height
-                if let v = readVarint(data, index: &i) { height = Int(clamping: v) }
+                if let v = readVarint(data, index: &i, end: end) { height = Int(clamping: v) }
             default:
-                if !skipWireField(data, wireType: wireType, index: &i) { return }
+                if !skipWireField(data, wireType: wireType, index: &i, end: end) { return }
             }
         }
     }
@@ -486,10 +511,10 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         }
     }
 
-    private func readExactly(fd: Int32, count: Int) -> Data? {
-        var data = Data(count: count)
+    private func readExactly(fd: Int32, into buffer: inout [UInt8], count: Int) -> Bool {
+        if buffer.count < count { buffer.reserveCapacity(count); buffer = [UInt8](repeating: 0, count: count) }
         var total = 0
-        let ok = data.withUnsafeMutableBytes { raw -> Bool in
+        return buffer.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return false }
             while total < count {
                 let n = Darwin.recv(fd, base.advanced(by: total), count - total, 0)
@@ -499,7 +524,6 @@ final class MetalMmapVideoClient: @unchecked Sendable {
             }
             return true
         }
-        return ok ? data : nil
     }
 
     private func appendH2Frame(_ out: inout Data, type: UInt8, flags: UInt8, streamId: UInt32, payload: Data) {
@@ -562,10 +586,10 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         }
     }
 
-    private func readVarint(_ data: Data, index: inout Int) -> UInt64? {
+    private func readVarint(_ data: [UInt8], index: inout Int, end: Int) -> UInt64? {
         var result: UInt64 = 0
         var shift: UInt64 = 0
-        while index < data.count {
+        while index < end {
             let b = data[index]
             index += 1
             result |= UInt64(b & 0x7F) << shift
@@ -576,14 +600,14 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         return nil
     }
 
-    private func skipWireField(_ data: Data, wireType: Int, index: inout Int) -> Bool {
+    private func skipWireField(_ data: [UInt8], wireType: Int, index: inout Int, end: Int) -> Bool {
         switch wireType {
-        case 0: return readVarint(data, index: &index) != nil
-        case 1: guard index + 8 <= data.count else { return false }; index += 8; return true
+        case 0: return readVarint(data, index: &index, end: end) != nil
+        case 1: guard index + 8 <= end else { return false }; index += 8; return true
         case 2:
-            guard let len = readVarint(data, index: &index), len <= UInt64(data.count - index) else { return false }
+            guard let len = readVarint(data, index: &index, end: end), len <= UInt64(end - index) else { return false }
             index += Int(len); return true
-        case 5: guard index + 4 <= data.count else { return false }; index += 4; return true
+        case 5: guard index + 4 <= end else { return false }; index += 4; return true
         default: return false
         }
     }
@@ -593,7 +617,7 @@ final class MetalMmapVideoClient: @unchecked Sendable {
         withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
     }
 
-    private func readUInt32BE(_ data: Data, offset: Int) -> UInt32 {
+    private func readUInt32BE(_ data: [UInt8], offset: Int) -> UInt32 {
         (UInt32(data[offset]) << 24) | (UInt32(data[offset + 1]) << 16) | (UInt32(data[offset + 2]) << 8) | UInt32(data[offset + 3])
     }
 }

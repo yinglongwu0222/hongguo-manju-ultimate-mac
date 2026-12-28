@@ -289,4 +289,77 @@ final class MetalTests: XCTestCase {
             XCTAssertLessThan(gRestored.uvMaxX, 0.95)
         }
     }
+
+    func testNeuralSuperResolutionAndMetalFXUpscaleCleanlyIn10BitAnd8Bit() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("Requires Metal")
+        }
+        let renderer = MetalFrameRenderer()
+        renderer.androidRotation = 1
+        renderer.autoCropLandscapeTo169 = true
+        renderer.fillEntireScreen = true
+        renderer.sharpenStrength = 0.65
+
+        // Raw portrait panel 90x180 -> landscape 180x90 (18:9), 16:9 content is 160x90.
+        let w = 90, h = 180
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let u = (Double(y) + 0.5) / Double(h)
+                let v = 1.0 - (Double(x) + 0.5) / Double(w)
+                let i = (y * w + x) * 4
+                if u >= 0.055 && u <= 0.945 {
+                    // Left half flat mid-gray (120), right half crisp diagonal edge on dark background.
+                    let val: UInt8 = u < 0.5 ? 120 : (abs((u - 0.72) - (v - 0.5) * 0.4) < 0.03 ? 230 : 30)
+                    rgba[i] = val; rgba[i + 1] = val; rgba[i + 2] = val; rgba[i + 3] = 255
+                } else {
+                    rgba[i + 3] = 255
+                }
+            }
+        }
+
+        try rgba.withUnsafeMutableBytes { raw in
+            let ptr = try XCTUnwrap(raw.baseAddress)
+            renderer.attachMmap(pointer: ptr, length: raw.count)
+            defer { renderer.detachMmap() }
+            renderer.uploadFrame(.init(width: w, height: h, rotation: 1, sequence: 1,
+                                       bytes: ptr, byteCount: raw.count))
+
+            // 1. 10-bit .bgr10a2Unorm 2x upscale (320x180, exact 16:9).
+            let d10 = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgr10a2Unorm, width: 320, height: 180, mipmapped: false
+            )
+            d10.usage = .renderTarget
+            d10.storageMode = .shared
+            let tex10 = try XCTUnwrap(device.makeTexture(descriptor: d10))
+            let p10 = MTLRenderPassDescriptor()
+            p10.colorAttachments[0].texture = tex10
+            p10.colorAttachments[0].loadAction = .clear
+            p10.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+            p10.colorAttachments[0].storeAction = .store
+            let cmd10 = try XCTUnwrap(renderer.render(to: p10))
+            cmd10.waitUntilCompleted()
+            XCTAssertEqual(cmd10.status, .completed)
+
+            var packed = [UInt32](repeating: 0, count: 320 * 180)
+            tex10.getBytes(&packed, bytesPerRow: 320 * 4, from: MTLRegionMake2D(0, 0, 320, 180), mipmapLevel: 0)
+            // Sample flat gray interior (x = 80, y = 90) -> should stay near 120/255 * 1023 = 481 with zero tint drift.
+            let sampleFlat = packed[90 * 320 + 80]
+            let b10 = Int(sampleFlat & 0x3FF)
+            let g10 = Int((sampleFlat >> 10) & 0x3FF)
+            let r10 = Int((sampleFlat >> 20) & 0x3FF)
+            XCTAssertLessThan(abs(r10 - 481), 16)
+            XCTAssertLessThan(abs(g10 - 481), 16)
+            XCTAssertLessThan(abs(b10 - 481), 16)
+
+            // 2. 8-bit .bgra8Unorm 2x upscale with enhancement disabled (MetalFX pure path).
+            renderer.sharpenStrength = 0
+            renderer.requestRedraw()
+            let bgra = try render(renderer, width: 320, height: 180)
+            let flatOffset = (90 * 320 + 80) * 4
+            XCTAssertLessThan(abs(Int(bgra[flatOffset]) - 120), 4)
+            XCTAssertLessThan(abs(Int(bgra[flatOffset + 1]) - 120), 4)
+            XCTAssertLessThan(abs(Int(bgra[flatOffset + 2]) - 120), 4)
+        }
+    }
 }

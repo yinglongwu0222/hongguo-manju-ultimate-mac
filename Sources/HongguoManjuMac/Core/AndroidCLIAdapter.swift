@@ -387,8 +387,6 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         "VirtualScene",
         "GnssGrpcV1",
         "Uwb",
-        "LogcatPipe",
-        "VirtconsoleLogcat",
         "NetsimWebUi",
         "NetsimCliUi",
         "WiFiPacketStream",
@@ -400,7 +398,24 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         "VulkanQueueSubmitWithCommands",
         "VulkanAstcLdrEmulation",
         "VulkanVirtualQueue",
-        "VulkanUseDedicatedAhbMemoryType"
+        "VulkanUseDedicatedAhbMemoryType",
+        "CarVHalTable",
+        "CarVhalReplay",
+        "CarRotary",
+        "TvRemote",
+        "XrModeUI",
+        "XrDimming",
+        "XrHandAndEyePointers",
+        "XrStatusLed",
+        "DeviceSkinOverlay",
+        "SupportPixelFold",
+        "QemuCameraSensorOrientation",
+        "LocationUiV2",
+        "MicrophoneToggleUI",
+        "AllAppsForHomeTray",
+        "VirtioTablet",
+        "VirtioDualModeMouse",
+        "DualModeMouseDisplayHostCursor"
     ]
 
     static let disabledGuestPackages: [String] = [
@@ -434,7 +449,16 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         "com.android.stk",
         "com.android.simappdialog",
         "com.android.calllogbackup",
-        "com.android.egg"
+        "com.android.egg",
+        "com.android.providers.calendar",
+        "com.android.providers.contacts",
+        "com.android.providers.blockednumber",
+        "com.android.providers.userdictionary",
+        "com.android.statementservice",
+        "com.android.localtransport",
+        "com.android.bookmarkprovider",
+        "com.android.companiondevicemanager",
+        "com.android.onetimeinitializer"
     ]
 
     static func avdConfigOverrides(config: RuntimeConfig) -> [String: String] {
@@ -480,7 +504,8 @@ final class AndroidCLIAdapter: @unchecked Sendable {
     }
 
     static func emulatorArguments(config: RuntimeConfig) -> [String] {
-        [
+        let featureFlags = disabledEmulatorFeatures.map { "-\($0)" }.joined(separator: ",")
+        return [
             "-avd", RuntimeConfig.defaultAVDName,
             "-no-window",
             "-no-audio", // Never mix host QEMU playback with the client.
@@ -492,7 +517,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
             "-no-passive-gps",
             "-no-location-ui",
             "-no-cache",
-            "-feature", disabledEmulatorFeatures.map { "-\($0)" }.joined(separator: ","),
+            "-feature", featureFlags,
             "-gpu", config.gpuMode,
             "-cores", "\(config.cpuCores)",
             "-memory", "\(config.ramMB)",
@@ -699,7 +724,7 @@ final class AndroidCLIAdapter: @unchecked Sendable {
         guard let adb = findADB() else { return }
         let disableList = Self.disabledGuestPackages.joined(separator: " ")
         let script = """
-        marker=/data/local/tmp/hongguo-display-v37
+        marker=/data/local/tmp/hongguo-display-v38
         [ -f "$marker" ] && exit 0
         if wm size | grep -q 'Override size:'; then wm size reset || exit 1; fi
         if wm density | grep -q 'Override density:'; then wm density reset || exit 1; fi

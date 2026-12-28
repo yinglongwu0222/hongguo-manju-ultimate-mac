@@ -157,9 +157,15 @@ final class RuntimeTests: XCTestCase {
         let featureIndex = args.firstIndex(of: "-feature")
         XCTAssertNotNil(featureIndex)
         let features = featureIndex.map { args[$0 + 1] } ?? ""
-        for required in ["-GLPipeChecksum", "-Vulkan", "-WiFiPacketStream", "-BluetoothEmulation", "-ModemSimulator", "-QuickbootFileBacked"] {
-            XCTAssertTrue(features.contains(required), "Missing disabled feature \(required)")
+        for required in [
+            "-GLPipeChecksum", "-Vulkan", "-WiFiPacketStream", "-BluetoothEmulation",
+            "-ModemSimulator", "-QuickbootFileBacked", "-XrModeUI", "-CarVHalTable"
+        ] {
+            XCTAssertTrue(features.contains(required), "Missing expected feature flag \(required)")
         }
+        // Never disable LogcatPipe/VirtconsoleLogcat (causes guest goldfish-logcat init crash loop).
+        XCTAssertFalse(features.contains("-LogcatPipe"))
+        XCTAssertFalse(features.contains("-VirtconsoleLogcat"))
 
         let overrides4G = AndroidCLIAdapter.avdConfigOverrides(config: config)
         XCTAssertEqual(overrides4G["hw.audioOutput"], "yes")
@@ -185,6 +191,11 @@ final class RuntimeTests: XCTestCase {
             "com.android.settings",
             "com.android.networkstack",
             "com.android.providers.media",
+            "com.android.providers.media.module",
+            "com.android.providers.downloads",
+            "com.android.externalstorage",
+            "com.android.keychain",
+            "com.android.se",
             "com.android.packageinstaller",
             "com.android.permissioncontroller"
         ] {
