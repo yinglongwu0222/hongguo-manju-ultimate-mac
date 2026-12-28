@@ -142,7 +142,7 @@ final class RuntimeTests: XCTestCase {
     func testEmulatorTuningStripsUnusedSubsystemsWhilePreservingAVAndQuality() {
         var config = RuntimeConfig()
         XCTAssertEqual(config.resolution, .fhd189)
-        XCTAssertEqual(config.ramMB, 4096)
+        XCTAssertEqual(config.ramMB, 3072)
         XCTAssertGreaterThanOrEqual(config.cpuCores, 4)
 
         let args = AndroidCLIAdapter.emulatorArguments(config: config)
@@ -167,19 +167,20 @@ final class RuntimeTests: XCTestCase {
         XCTAssertFalse(features.contains("-LogcatPipe"))
         XCTAssertFalse(features.contains("-VirtconsoleLogcat"))
 
-        let overrides4G = AndroidCLIAdapter.avdConfigOverrides(config: config)
-        XCTAssertEqual(overrides4G["hw.audioOutput"], "yes")
-        XCTAssertEqual(overrides4G["hw.gpu.enabled"], "yes")
-        XCTAssertEqual(overrides4G["hw.sensors.orientation"], "yes")
-        XCTAssertEqual(overrides4G["hw.lcd.vsync"], "60")
-        XCTAssertEqual(overrides4G["hw.keyboard.lid"], "no")
-        XCTAssertEqual(overrides4G["hw.gps"], "no")
-        XCTAssertEqual(overrides4G["hw.gsmModem"], "no")
-        XCTAssertEqual(overrides4G["hw.sdCard"], "no")
-        XCTAssertEqual(overrides4G["vm.heapSize"], "768")
+        let overrides3G = AndroidCLIAdapter.avdConfigOverrides(config: config)
+        XCTAssertEqual(overrides3G["hw.audioOutput"], "yes")
+        XCTAssertEqual(overrides3G["hw.gpu.enabled"], "yes")
+        XCTAssertEqual(overrides3G["hw.sensors.orientation"], "yes")
+        XCTAssertEqual(overrides3G["hw.lcd.vsync"], "60")
+        XCTAssertEqual(overrides3G["hw.keyboard.lid"], "no")
+        XCTAssertEqual(overrides3G["hw.gps"], "no")
+        XCTAssertEqual(overrides3G["hw.gsmModem"], "no")
+        XCTAssertEqual(overrides3G["hw.sdCard"], "no")
+        XCTAssertEqual(overrides3G["hw.ramSize"], "3072")
+        XCTAssertEqual(overrides3G["vm.heapSize"], "512")
 
-        config.ramMB = 3072
-        XCTAssertEqual(AndroidCLIAdapter.avdConfigOverrides(config: config)["vm.heapSize"], "512")
+        config.ramMB = 4096
+        XCTAssertEqual(AndroidCLIAdapter.avdConfigOverrides(config: config)["vm.heapSize"], "768")
 
         let disabled = Set(AndroidCLIAdapter.disabledGuestPackages)
         for critical in [

@@ -100,7 +100,7 @@ struct RuntimeConfig: Codable, Equatable {
     var enableCasSharpening: Bool = true
     var casStrength: Double = 0.65
     var cpuCores: Int = RuntimeConfig.recommendedCores
-    var ramMB: Int = 4096
+    var ramMB: Int = 3072
     var gpuMode: String = "host"
     var alwaysOnTop: Bool = false
     var autoFullScreenOnLandscape: Bool = true
@@ -125,7 +125,7 @@ struct RuntimeConfig: Codable, Equatable {
         enableCasSharpening = try c.decodeIfPresent(Bool.self, forKey: .enableCasSharpening) ?? true
         casStrength = try c.decodeIfPresent(Double.self, forKey: .casStrength) ?? 0.65
         cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? RuntimeConfig.recommendedCores
-        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 4096
+        ramMB = try c.decodeIfPresent(Int.self, forKey: .ramMB) ?? 3072
         gpuMode = try c.decodeIfPresent(String.self, forKey: .gpuMode) ?? "host"
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
         autoFullScreenOnLandscape = try c.decodeIfPresent(Bool.self, forKey: .autoFullScreenOnLandscape) ?? true

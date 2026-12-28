@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用于红果漫剧 Mac 客户端 v4.1.0。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
+适用于红果漫剧 Mac 客户端 v4.1.1。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
 
 ## 改动位置速查
 
@@ -90,10 +90,10 @@ open "dist/红果漫剧.app"
 公开发布使用项目生成的图标。先核对脚本默认版本、README 与更新日志，再构建发布包。
 
 ```bash
-PUBLIC_RELEASE=1 VERSION=4.1.0 make dmg
+PUBLIC_RELEASE=1 VERSION=4.1.1 make dmg
 codesign --verify --deep --strict "dist/红果漫剧.app"
-hdiutil verify "dist/HongguoManjuMac-4.1.0-arm64.dmg"
-shasum -a 256 "dist/HongguoManjuMac-4.1.0-arm64.dmg"
+hdiutil verify "dist/HongguoManjuMac-4.1.1-arm64.dmg"
+shasum -a 256 "dist/HongguoManjuMac-4.1.1-arm64.dmg"
 ```
 
 上述签名检查用于验证本地签名完整性，发布包未经 Apple 公证。发布前确认不包含本机缓存、账户镜像、私人图标、APK 或 Android 系统镜像。分发时遵守[非商用许可](./LICENSE)。
