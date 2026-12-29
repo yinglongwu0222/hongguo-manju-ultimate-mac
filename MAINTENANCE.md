@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用于红果漫剧 Mac 客户端 v4.1.1。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
+适用于红果漫剧 Mac 客户端 v4.2.0。主程序是 SwiftPM 可执行目标 `HongguoManjuMac`，音频处理位于本地 C 目标 `AudioDSP`。没有外部 Swift 包依赖。运行时使用本机 Android SDK、专用 AVD 和 scrcpy。
 
 ## 改动位置速查
 
@@ -9,6 +9,7 @@
 | 场景 | 从哪里开始 | 检查重点 |
 | --- | --- | --- |
 | 官网 APK 下载或版本识别异常 | `Core/APKUpdater.swift`、`Core/RuntimeConfig.swift` | 官网跳转、文件名版本解析、缓存。只更新 APK 时可直接用 `⌘U` 或拖入官方 APK。 |
+| Mac 客户端版本检查或下载跳转异常 | `Core/MacClientUpdater.swift`、`Core/HongguoController.swift`、`UI/SettingsSheet.swift` | `/releases/latest` 的 `HEAD` 重定向校验、语义化版本号比较、域名与路径白名单 |
 | 启动、音量、横屏或首页返回异常 | `Core/AndroidCLIAdapter.swift` | AVD 名称、设备序列号、媒体音量读回、WindowManager 的焦点和旋转字段 |
 | 主窗口关闭、待机、退出 | `HongguoManjuApp.swift`、`Core/HongguoController.swift`、`Core/EmulatorShutdown.swift` | 关闭行为偏好、AppKit 延迟退出、专用设备校验、数据同步和进程回收 |
 | 首屏、旋转、休眠和重连 | `Core/HongguoController.swift`、`UI/TheaterWindowView.swift` | 首帧显示、原生全屏通知、旧会话的回调和延迟任务、系统活动断言 |
@@ -90,10 +91,10 @@ open "dist/红果漫剧.app"
 公开发布使用项目生成的图标。先核对脚本默认版本、README 与更新日志，再构建发布包。
 
 ```bash
-PUBLIC_RELEASE=1 VERSION=4.1.1 make dmg
+PUBLIC_RELEASE=1 VERSION=4.2.0 make dmg
 codesign --verify --deep --strict "dist/红果漫剧.app"
-hdiutil verify "dist/HongguoManjuMac-4.1.1-arm64.dmg"
-shasum -a 256 "dist/HongguoManjuMac-4.1.1-arm64.dmg"
+hdiutil verify "dist/HongguoManjuMac-4.2.0-arm64.dmg"
+shasum -a 256 "dist/HongguoManjuMac-4.2.0-arm64.dmg"
 ```
 
 上述签名检查用于验证本地签名完整性，发布包未经 Apple 公证。发布前确认不包含本机缓存、账户镜像、私人图标、APK 或 Android 系统镜像。分发时遵守[非商用许可](./LICENSE)。

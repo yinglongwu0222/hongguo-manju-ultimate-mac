@@ -32,11 +32,14 @@ final class HongguoController: ObservableObject {
     @Published var latestOfficialRelease: OfficialAPKRelease?
     @Published var availableUpdateVersion: String?
     @Published var isCheckingUpdate: Bool = false
+    @Published var macClientUpdateStatus: MacClientUpdateStatus = .idle
+    @Published var availableMacClientRelease: MacClientRelease?
     @Published var toastMessage: String?
     @Published var logs: [String] = []
 
     let cli = AndroidCLIAdapter()
     let updater = APKUpdater()
+    let macUpdater = MacClientUpdater()
     let metalRenderer = MetalFrameRenderer()
     let videoClient = MetalMmapVideoClient(port: RuntimeConfig.grpcPort)
     let audioClient = AudioOutput()
@@ -71,6 +74,8 @@ final class HongguoController: ObservableObject {
     private var audioTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
+    private var macUpdateTask: Task<Void, Never>?
+    private var didSilentMacUpdateCheck = false
     private var sleeping = false
     private var isBackingUp = false
     private var standbyTask: Task<Void, Never>?
@@ -589,6 +594,7 @@ final class HongguoController: ObservableObject {
         isTerminating = true
         isInStandby = true
         standbyTask?.cancel()
+        macUpdateTask?.cancel()
         toastTask?.cancel()
         NSCursor.setHiddenUntilMouseMoves(false)
         if !NSApp.isHidden { NSApp.hide(nil) }
@@ -927,12 +933,70 @@ final class HongguoController: ObservableObject {
 
     // MARK: - Official APK Update & User Account Backup
 
+    var currentMacVersion: String? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var canUpdate: Bool {
         state.isStreaming && activeSerial != nil && !isCheckingUpdate && !isInstalling
             && !isLaunching && !isInStandby && !isTerminating && !sleeping
     }
 
+    func checkMacClientUpdate(userInitiated: Bool = true) async {
+        guard !isTerminating else { return }
+        if macClientUpdateStatus == .checking {
+            if userInitiated { showToast("正在检查 Mac 客户端更新…") }
+            return
+        }
+        if userInitiated {
+            macClientUpdateStatus = .checking
+        }
+        do {
+            let release = try await macUpdater.checkLatestRelease()
+            guard !isTerminating, !Task.isCancelled else { return }
+            if let current = currentMacVersion,
+               MacClientUpdater.isNewer(latest: release.version, current: current) {
+                availableMacClientRelease = release
+                macClientUpdateStatus = .updateAvailable(release)
+                appendLog("检测到 Mac 客户端新版：v\(release.version)（当前 v\(current)）")
+                if userInitiated {
+                    showToast("发现 Mac 客户端新版 v\(release.version)")
+                }
+            } else {
+                availableMacClientRelease = nil
+                macClientUpdateStatus = .upToDate(latestVersion: release.version)
+                if userInitiated {
+                    showToast(currentMacVersion.map { "Mac 客户端已是最新版（v\($0)）" } ?? "GitHub 最新版为 v\(release.version)")
+                }
+            }
+        } catch {
+            guard !isTerminating, !Task.isCancelled else { return }
+            if userInitiated {
+                macClientUpdateStatus = .failed("暂时无法连接 GitHub")
+                showToast("暂时无法连接 GitHub，可点发布页手动查看")
+            }
+        }
+    }
+
+    func openMacClientDownloadPage() {
+        let url = availableMacClientRelease?.releaseURL ?? RuntimeConfig.githubReleasesURL
+        NSWorkspace.shared.open(url)
+    }
+
     private func scheduleSilentUpdateCheck() {
+        if !didSilentMacUpdateCheck {
+            didSilentMacUpdateCheck = true
+            macUpdateTask?.cancel()
+            macUpdateTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(35))
+                guard let self, !Task.isCancelled, !self.isTerminating, !self.isInStandby else { return }
+                await self.checkMacClientUpdate(userInitiated: false)
+            }
+        }
         guard !isCheckingUpdate else { return }
         updateTask?.cancel()
         let id = mediaGeneration

@@ -243,6 +243,45 @@ struct SettingsSheet: View {
             }
 
             Section {
+                LabeledContent("当前版本") {
+                    HStack(spacing: 8) {
+                        Text(controller.currentMacVersion.map { "v\($0)" } ?? "开发版")
+                        switch controller.macClientUpdateStatus {
+                        case .idle:
+                            EmptyView()
+                        case .checking:
+                            Text("正在检查…").foregroundStyle(.secondary)
+                        case .upToDate:
+                            Text("已是最新").foregroundStyle(.secondary)
+                        case .updateAvailable(let rel):
+                            Text("新版 v\(rel.version)").foregroundStyle(.mint)
+                        case .failed:
+                            Text("无法连接").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    if let release = controller.availableMacClientRelease {
+                        Button("下载新版 v\(release.version)…") {
+                            controller.openMacClientDownloadPage()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button(controller.macClientUpdateStatus == .checking ? "正在检查…" : "检查客户端更新") {
+                        Task { await controller.checkMacClientUpdate(userInitiated: true) }
+                    }
+                    .disabled(controller.macClientUpdateStatus == .checking)
+                    Button("GitHub 发布页") {
+                        controller.openMacClientDownloadPage()
+                    }
+                }
+            } header: {
+                heading("Mac 客户端", "laptopcomputer")
+            } footer: {
+                Text("检查 GitHub 是否有新版 Mac 客户端；发现新版后点击前往下载，退出旧版并用新版 DMG 覆盖即可，保留账户与观看记录。")
+            }
+
+            Section {
                 Button("备份账户与观看记录") {
                     finish()
                     Task { await controller.backupUserAccountData() }

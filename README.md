@@ -4,7 +4,7 @@
 
 # 红果漫剧 Mac 客户端
 
-**v4.1.1 · Apple Silicon · macOS 14 及以上 · 个人非商用**
+**v4.2.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
 
 [下载 Mac 安装包](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) ·
 [更新日志](./CHANGELOG.md) · [开发与维护](./MAINTENANCE.md) · [许可协议](./LICENSE)
@@ -15,7 +15,7 @@
 
 这是个人开发的非官方客户端。红果原版 Android 应用运行在本机深度精简的 AOSP 14 ARM64 专用模拟器里，Mac 端用 SwiftUI、Metal / MetalFX 和 AVFoundation 负责窗口、10-bit 超分画质、声音与原生中文输入法。账号登录、可选片源和观看权限由红果提供。
 
-## ✨ 核心特性（v4.1.1）
+## ✨ 核心特性（v4.2.0）
 
 - **Apple Silicon 10-bit MetalFX 神经超分**：放大或全屏时自动串联边缘保护去色带、FP16 漫剧细节修复 CNN（基于 MIT 许可 Anime4K Soft-S）与 Apple 原生 `MetalFX` 空间超分，并以原生 10-bit（`.bgr10a2Unorm`）直出，显著提升 720P/1080P 剧集在 4K 与 XDR 屏上的眉眼、发丝、线条与字幕清晰度。
 - **横屏智能真全屏**：默认铺满 16:9 / 16:10 屏幕，四边零黑边且不遮挡播放按钮；打开右侧「选集 / 倍速 / 清晰度」抽屉时自动展宽回完整 18:9，关闭抽屉后自动恢复真全屏，也可随时按 `⌘E` 切换。
@@ -37,7 +37,7 @@
 
 需要搭载 Apple 芯片的 Mac、macOS 14 或更高版本。首次自动配置需要 [Homebrew](https://brew.sh/)、网络连接和足够的本地磁盘空间。首次下载系统镜像需要一些时间。安装或更新红果 Android 应用后，客户端会尝试预编译常用的程序代码，可能需要几分钟。日常启动只检查编译状态。
 
-1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-4.1.1-arm64.dmg`。
+1. 从 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载 `HongguoManjuMac-4.2.0-arm64.dmg`。
 2. 升级前用 `⌘Q` 退出旧版。打开磁盘映像，把「红果漫剧」拖进「应用程序」，无需删除原有模拟器和账户数据。
 3. 从「应用程序」启动。客户端按需配置 OpenJDK 17、Android 命令行工具、ADB、Emulator、ARM64 系统镜像和 scrcpy，并从官网获取红果 APK。
 
@@ -120,7 +120,7 @@ open "dist/红果漫剧.app"
 
 ## 🔄 更新与备份
 
-- **Mac 客户端**通过 [Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 更新。**红果 Android 应用**可在启动后检查官网版本，用 `⌘U` 更新，或把来自官方的 `.apk` 拖进观剧窗口。
+- **Mac 客户端**支持在「设置 → 管理」、菜单栏或应用菜单主动点击「检查 Mac 客户端更新」（启动后也会在后台静默检查一次，绝不弹窗打断看剧），发现新版后一键打开 [GitHub Releases](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) 下载覆盖。**红果 Android 应用**可在启动后检查官网版本，用 `⌘U` 更新，或把来自官方的 `.apk` 拖进观剧窗口。
 - 登录和观看记录保存在本机专用虚拟设备中。退出时客户端会请求 Android 同步数据，登录有效期仍由服务端决定。
 - 在设置的「管理」页可备份用户数据镜像，文件位于 `~/Library/Application Support/HongguoManjuMac/backups/`。这份镜像只包含用户数据，单独复制它未必能在新设备上恢复登录。
 - 迁移环境前，建议正常退出后另行备份 `~/.android/avd/HongguoManju_ARM64.avd/` 和同级的 `HongguoManju_ARM64.ini`。备份可能包含登录凭据和个人记录，请妥善保管，勿上传到仓库或问题反馈区。

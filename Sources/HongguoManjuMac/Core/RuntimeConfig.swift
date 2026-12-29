@@ -12,6 +12,8 @@ struct RuntimeConfig: Codable, Equatable {
 
     static let officialWebsiteURL = URL(string: "https://yuyuedushu.com/")!
     static let officialAPKRedirectURL = URL(string: "https://ugapk.com/d32D1")!
+    static let githubReleasesURL = URL(string: "https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases")!
+    static let githubLatestReleaseURL = URL(string: "https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest")!
 
     /// All four presets maintain 18:9 aspect ratio so Hongguo ALWAYS shows the native「全屏观看」button below portrait videos.
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable {

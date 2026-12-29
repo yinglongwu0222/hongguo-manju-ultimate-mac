@@ -31,6 +31,14 @@ struct MenuBarView: View {
             }
             .disabled(!controller.canUpdate)
         }
+        Button(controller.availableMacClientRelease.map { "下载 Mac 客户端 v\($0.version)…" } ?? "检查 Mac 客户端更新…") {
+            if controller.availableMacClientRelease != nil {
+                controller.openMacClientDownloadPage()
+            } else {
+                Task { await controller.checkMacClientUpdate(userInitiated: true) }
+            }
+        }
+        .disabled(controller.macClientUpdateStatus == .checking)
         Button("设置…") {
             controller.wakeFromStandby()
             controller.showSettings = true

@@ -66,6 +66,16 @@ struct HongguoManjuApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 430, height: 860)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(controller.availableMacClientRelease.map { "下载 Mac 客户端 v\($0.version)…" } ?? "检查 Mac 客户端更新…") {
+                    if controller.availableMacClientRelease != nil {
+                        controller.openMacClientDownloadPage()
+                    } else {
+                        Task { await controller.checkMacClientUpdate(userInitiated: true) }
+                    }
+                }
+                .disabled(controller.macClientUpdateStatus == .checking)
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("红果漫剧设置…") {
                     controller.wakeFromStandby()
