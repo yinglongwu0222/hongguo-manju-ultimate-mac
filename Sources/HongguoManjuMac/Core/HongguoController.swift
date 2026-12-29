@@ -964,21 +964,63 @@ final class HongguoController: ObservableObject {
                 macClientUpdateStatus = .updateAvailable(release)
                 appendLog("检测到 Mac 客户端新版：v\(release.version)（当前 v\(current)）")
                 if userInitiated {
-                    showToast("发现 Mac 客户端新版 v\(release.version)")
+                    presentMacClientUpdateAlert(
+                        title: "发现红果漫剧 Mac 客户端新版 v\(release.version)",
+                        message: "当前版本为 v\(current)，GitHub 最新版本为 v\(release.version)。\n\n点击「前往下载」打开 GitHub Releases 获取新版 DMG，退出旧版后拖入应用程序覆盖即可，账号与观看记录会完整保留。",
+                        downloadURL: release.releaseURL
+                    )
                 }
             } else {
                 availableMacClientRelease = nil
                 macClientUpdateStatus = .upToDate(latestVersion: release.version)
                 if userInitiated {
-                    showToast(currentMacVersion.map { "Mac 客户端已是最新版（v\($0)）" } ?? "GitHub 最新版为 v\(release.version)")
+                    let msg = currentMacVersion.map { "Mac 客户端已是最新版（v\($0)）" } ?? "GitHub 最新版为 v\(release.version)"
+                    if isInStandby {
+                        presentMacClientUpdateAlert(title: msg, message: "无需更新。", downloadURL: nil)
+                    } else {
+                        showToast(msg)
+                    }
                 }
             }
         } catch {
             guard !isTerminating, !Task.isCancelled else { return }
             if userInitiated {
                 macClientUpdateStatus = .failed("暂时无法连接 GitHub")
-                showToast("暂时无法连接 GitHub，可点发布页手动查看")
+                if isInStandby {
+                    presentMacClientUpdateAlert(
+                        title: "暂时无法连接 GitHub",
+                        message: "请检查网络后重试，或直接打开 GitHub 发布页查看最新版本。",
+                        downloadURL: RuntimeConfig.githubReleasesURL,
+                        primaryTitle: "打开 GitHub 发布页"
+                    )
+                } else {
+                    showToast("暂时无法连接 GitHub，可点发布页手动查看")
+                }
             }
+        }
+    }
+
+    private func presentMacClientUpdateAlert(
+        title: String,
+        message: String,
+        downloadURL: URL?,
+        primaryTitle: String = "前往下载"
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        if let downloadURL {
+            alert.addButton(withTitle: primaryTitle)
+            alert.addButton(withTitle: "稍后")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(downloadURL)
+            }
+        } else {
+            alert.addButton(withTitle: "好")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
     }
 

@@ -25,8 +25,24 @@ final class MacClientUpdater: NSObject, URLSessionTaskDelegate, @unchecked Senda
     }
 
     func checkLatestRelease() async throws -> MacClientRelease {
+        let head = try await performReleaseRequest(method: "HEAD")
+        if let release = Self.extractRelease(from: head) {
+            return release
+        }
+        // Some proxies reject HTTP HEAD with 405/403; retry once with non-redirected GET (zero body on 302).
+        if head.statusCode == 405 || head.statusCode == 403 {
+            let get = try await performReleaseRequest(method: "GET")
+            if let release = Self.extractRelease(from: get) {
+                return release
+            }
+            throw Self.failure("未检测到有效的 Mac 客户端发布版本（HTTP \(get.statusCode)）。")
+        }
+        throw Self.failure("未检测到有效的 Mac 客户端发布版本（HTTP \(head.statusCode)）。")
+    }
+
+    private func performReleaseRequest(method: String) async throws -> HTTPURLResponse {
         var request = URLRequest(url: RuntimeConfig.githubLatestReleaseURL)
-        request.httpMethod = "HEAD"
+        request.httpMethod = method
         request.setValue("HongguoManjuMac", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -41,10 +57,7 @@ final class MacClientUpdater: NSObject, URLSessionTaskDelegate, @unchecked Senda
         guard let http = response as? HTTPURLResponse else {
             throw Self.failure("无法读取 GitHub 发布页响应。")
         }
-        guard let release = Self.extractRelease(from: http) else {
-            throw Self.failure("未检测到有效的 Mac 客户端发布版本（HTTP \(http.statusCode)）。")
-        }
-        return release
+        return http
     }
 
     // Stop at the first redirect so we read the canonical `/releases/tag/vX.Y.Z`
@@ -76,6 +89,7 @@ final class MacClientUpdater: NSObject, URLSessionTaskDelegate, @unchecked Senda
             return nil
         }
         let rawTag = String(url.path.dropFirst(expectedTagPrefix.count))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !rawTag.isEmpty, !rawTag.contains("/") else { return nil }
         let normalized = rawTag.hasPrefix("v") || rawTag.hasPrefix("V")
             ? String(rawTag.dropFirst())

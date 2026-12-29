@@ -12,6 +12,9 @@ final class MacClientUpdaterTests: XCTestCase {
         let noPrefix = try XCTUnwrap(URL(string: "https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/tag/4.10.1"))
         XCTAssertEqual(MacClientUpdater.parseRelease(from: noPrefix)?.version, "4.10.1")
 
+        let trailingSlash = try XCTUnwrap(URL(string: "https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/tag/v4.2.1/"))
+        XCTAssertEqual(MacClientUpdater.parseRelease(from: trailingSlash)?.version, "4.2.1")
+
         let rejected = [
             "http://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/tag/v4.2.0",
             "https://evil.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/tag/v4.2.0",
