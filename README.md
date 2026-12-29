@@ -4,7 +4,7 @@
 
 # 红果漫剧 Mac 客户端
 
-**v4.2.0 · Apple Silicon · macOS 14 及以上 · 个人非商用**
+**v4.2.1 · Apple Silicon · macOS 14 及以上 · 个人非商用**
 
 [下载 Mac 安装包](https://github.com/yinglongwu0222/hongguo-manju-ultimate-mac/releases/latest) ·
 [更新日志](./CHANGELOG.md) · [开发与维护](./MAINTENANCE.md) · [许可协议](./LICENSE)
@@ -15,7 +15,7 @@
 
 这是个人开发的非官方客户端。红果原版 Android 应用运行在本机深度精简的 AOSP 14 ARM64 专用模拟器里，Mac 端用 SwiftUI、Metal / MetalFX 和 AVFoundation 负责窗口、10-bit 超分画质、声音与原生中文输入法。账号登录、可选片源和观看权限由红果提供。
 
-## ✨ 核心特性（v4.2.0）
+## ✨ 核心特性（v4.2.1）
 
 - **Apple Silicon 10-bit MetalFX 神经超分**：放大或全屏时自动串联边缘保护去色带、FP16 漫剧细节修复 CNN（基于 MIT 许可 Anime4K Soft-S）与 Apple 原生 `MetalFX` 空间超分，并以原生 10-bit（`.bgr10a2Unorm`）直出，显著提升 720P/1080P 剧集在 4K 与 XDR 屏上的眉眼、发丝、线条与字幕清晰度。
 - **横屏智能真全屏**：默认铺满 16:9 / 16:10 屏幕，四边零黑边且不遮挡播放按钮；打开右侧「选集 / 倍速 / 清晰度」抽屉时自动展宽回完整 18:9，关闭抽屉后自动恢复真全屏，也可随时按 `⌘E` 切换。
